@@ -598,7 +598,8 @@ def write_summary_csv(
 
 
 def write_metadata(output_dir: str, run_tag: str, cfg: dict, rank: int,
-                   world_size: int, resolved_config_path: Optional[Path] = None) -> Path:
+                   world_size: int, resolved_config_path: Optional[Path] = None,
+                   link_facts: Optional[Dict[str, str]] = None) -> Path:
     run_dir = Path(output_dir) / run_tag
     run_dir.mkdir(parents=True, exist_ok=True)
     metadata = {
@@ -612,6 +613,8 @@ def write_metadata(output_dir: str, run_tag: str, cfg: dict, rank: int,
         "training": cfg.get("training", {}),
         "lora": cfg.get("lora", {}),
     }
+    if link_facts is not None:
+        metadata["link"] = link_facts
     path = run_dir / f"metadata_rank{rank}.json"
     path.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
     if rank == 0:

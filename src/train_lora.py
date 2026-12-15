@@ -22,6 +22,7 @@ import contextlib
 import csv
 import hashlib
 import json
+import os
 import random
 import sys
 import time
@@ -41,6 +42,9 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from src.metrics import (
     LiveCSV,
     GPUUtilizationSampler,
+    SystemSampler,
+    collect_link_facts,
+    system_csv_path,
     TimingCollector,
     ValidationCSV,
     comm_pct,
@@ -386,7 +390,10 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
                           batch_size, accum, seq_length, world_size, comm_collector)
         return
 
-    write_metadata(output_dir, run_tag, cfg, rank, world_size)
+    write_metadata(
+        output_dir, run_tag, cfg, rank, world_size,
+        link_facts=collect_link_facts(os.environ.get("NCCL_SOCKET_IFNAME", "")),
+    )
     live = LiveCSV(run_csv_path(output_dir, run_tag, rank), ["step", "loss", "samples_processed", "tokens_seen"])
     compute_collector = TimingCollector()
     validation_path = Path(output_dir) / f"validation_{run_tag}_rank{rank}.csv"
@@ -396,6 +403,11 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
         Path(output_dir) / f"gpu_{run_tag}_rank{rank}.csv", rank
     )
     gpu_sampler.start()
+    system_sampler = SystemSampler(
+        system_csv_path(output_dir, run_tag, rank), rank,
+        os.environ.get("NCCL_SOCKET_IFNAME", ""),
+    )
+    system_sampler.start()
 
     wall_start = monotonic_now()
     consumed = 0
@@ -492,6 +504,7 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
     wall_s = wall_end - wall_start
     live.close()
     gpu_sampler.stop()
+    system_sampler.stop()
 
     if rank == 0:
         adapter_dir = Path(output_dir) / run_tag / "adapter"

@@ -11,6 +11,7 @@ from unittest import mock
 from src.metrics import (
     SYSTEM_COLUMNS,
     SystemSampler,
+    write_metadata,
     parse_cpu_temp,
     parse_cpu_times,
     parse_cpufreq,
@@ -136,6 +137,24 @@ class TestSamplerBlankFields(unittest.TestCase):
                 self.assertEqual(row["cpu_temp_c"], "")
                 self.assertEqual(row["cpu_freq_avg_khz"], "")
                 self.assertEqual(row["cpu_freq_max_khz"], "")
+
+
+class TestWriteMetadataLinkFacts(unittest.TestCase):
+    def test_link_key_present_only_when_passed(self):
+        cfg = {"model": {}, "dataset": {}, "training": {}, "lora": {}}
+        with tempfile.TemporaryDirectory() as td:
+            write_metadata(
+                td, "baseline_1k", cfg, rank=0, world_size=1,
+                link_facts={"iface": "eno1", "mtu": "1500"},
+            )
+            meta = json.loads((Path(td) / "baseline_1k" / "metadata.json").read_text())
+            self.assertEqual(meta["link"], {"iface": "eno1", "mtu": "1500"})
+
+            write_metadata(td, "baseline_long", cfg, rank=0, world_size=1)
+            meta2 = json.loads(
+                (Path(td) / "baseline_long" / "metadata.json").read_text()
+            )
+            self.assertNotIn("link", meta2)
 
 
 if __name__ == "__main__":
