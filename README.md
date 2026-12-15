@@ -605,6 +605,45 @@ Historical `logs/summary.csv`, `run_baseline_rank0.csv`, and
 `run_default_rank0.csv` are retained for debugging but excluded from the
 academic report and analysis.
 
+## Demo Runbook (bare-metal metrics campaign)
+
+One entrypoint for the supervisor demo re-run (1-node + 2-node at 1k and
+long). Design: `docs/superpowers/specs/2026-12-15-demo-metrics-design.md`.
+Docker remains the final step — it is not used during this campaign.
+
+```bash
+scripts/run_demo.sh check          # read-only preflight (env/GPU/sensors/NIC/peer/ssh)
+scripts/run_demo.sh sync           # copy project to B (excludes logs/, hf_cache/, .venv/)
+scripts/run_demo.sh hello          # NCCL smoke test — run on BOTH nodes together
+scripts/run_demo.sh single-1k      # baseline_1k  (configs/lora_config.yaml)
+scripts/run_demo.sh single-long    # baseline_long
+scripts/run_demo.sh pair-1k        # 2node_1k  (one-terminal detached-ssh, see below)
+scripts/run_demo.sh pair-long      # 2node_long
+scripts/run_demo.sh capture 60     # 60 s tcpdump slice on the training link
+scripts/run_demo.sh backup-logs    # mv logs -> logs_prev_campaign (once, before campaign)
+scripts/run_demo.sh analyze 1k     # charts + demo_report_1k.md (or long|all)
+scripts/capture.sh 60              # standalone capture (same as run_demo.sh capture)
+uv run python -m src.tui --tag 2node_1k   # viewer: loss tail + latest sampler row
+```
+
+`pair-*` launches B detached over passwordless SSH (pid logged on B at
+`logs/demo_<tag>_rank1.log`), waits for B's config-hash line, then runs A
+in the foreground; killing A also stops B. Without passwordless SSH it
+falls back to printing the exact two-terminal commands. Long-running
+subcommands ask for confirmation unless `DEMO_ASSUME_YES=1` (smoke tests).
+
+Per-run sampler output: `logs/system_<tag>_rank<N>.csv` (1 Hz raw
+counters: GPU/CPU clocks + temps, RAM, disk, NIC). Analysis derives rates;
+unreadable fields (e.g. CPU temp on a host without coretemp) are blank,
+never fatal — except `nvidia-smi`, which still fails the run up front.
+
+Campaign order: `check` on both nodes → `hello` → tiny smoke runs →
+`backup-logs` → sync → the four runs → `analyze`. An interrupted run
+leaves `logs/.training_active`; inspect and clear it deliberately — the
+launcher refuses to start over it. Networking evidence for the report:
+link facts in each run's `metadata.json` (`link` key), measured NIC rates
+in `network_<tag>.png`, and one short `logs/capture/*.summary.txt`.
+
 ## Development Checks
 
 ```bash
