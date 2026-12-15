@@ -28,7 +28,8 @@ def rows(path: Path) -> list[dict]:
         return list(csv.DictReader(fh))
 
 
-def require_complete(scale: str) -> tuple[str, str]:
+def missing_for(scale: str) -> list[str]:
+    """Required artifact paths for a scale that are absent (never raises)."""
     baseline, distributed = CAMPAIGNS[scale]
     missing = []
     for tag in (baseline, distributed):
@@ -42,9 +43,23 @@ def require_complete(scale: str) -> tuple[str, str]:
         if tag.startswith("2node"):
             required.append(Path("logs") / f"gpu_{tag}_rank1.csv")
         missing.extend(str(path) for path in required if not path.exists())
+    return missing
+
+
+def require_complete(scale: str) -> tuple[str, str]:
+    baseline, distributed = CAMPAIGNS[scale]
+    missing = missing_for(scale)
     if missing:
         raise SystemExit(f"incomplete {scale} campaign; missing: {', '.join(missing)}")
     return baseline, distributed
+
+
+def last_window_mean(losses: list[float], frac: float = 0.10):
+    """Mean of the final `frac` of losses (None when empty)."""
+    if not losses:
+        return None
+    window = max(1, int(round(len(losses) * frac)))
+    return sum(losses[-window:]) / window
 
 
 def f(row: dict, key: str, default: float = 0.0) -> float:
@@ -115,8 +130,14 @@ def plot_loss(scale: str, tags: tuple[str, str], out: Path) -> None:
     for tag, label in zip(tags, ("1-node baseline", "2-node DDP")):
         train = rows(Path("logs") / f"run_{tag}_rank0.csv")
         validation = rows(Path("logs") / f"validation_{tag}_rank0.csv")
-        ax.plot([f(r, "tokens_seen") for r in train],
-                [f(r, "loss") for r in train], label=f"{label} train")
+        losses = [f(r, "loss") for r in train]
+        tokens = [f(r, "tokens_seen") for r in train]
+        ax.plot(tokens, losses, label=f"{label} train")
+        window = max(1, int(round(len(losses) * 0.10))) if losses else 1
+        rolling = [sum(losses[max(0, i - window + 1):i + 1]) /
+                   len(losses[max(0, i - window + 1):i + 1])
+                   for i in range(len(losses))]
+        ax.plot(tokens, rolling, "--", label=f"{label} train ({window}-step mean)")
         ax.plot([f(r, "tokens_seen") for r in validation],
                 [f(r, "val_loss") for r in validation], "o--", label=f"{label} validation")
     ax.set(title=f"Training and held-out validation loss: {scale}",
@@ -301,11 +322,12 @@ def plot_breakdown(tag: str, out: Path) -> None:
     match = next((r for r in summary if r.get("run_tag") == tag), None)
     if match is None:
         raise SystemExit(f"missing academic summary row for {tag}")
+    # Train-only components; validation time is bursty (periodic evals) and
+    # is reported separately in demo_report.md, never smeared per-update.
     keys = ["compute_ms_per_update_avg", "comm_ms_per_update_avg",
-            "data_ms_per_update_avg", "validation_wall_clock_s", "other_ms_per_update_avg"]
+            "data_ms_per_update_avg", "other_ms_per_update_avg"]
     values = [f(match, key) for key in keys]
-    values[3] = values[3] * 1000.0 / max(1.0, f(match, "total_updates"))
-    labels = ["compute", "comm", "data", "validation", "other"]
+    labels = ["compute", "comm", "data", "other"]
     fig, ax = plt.subplots(figsize=(7, 5))
     bottom = 0.0
     for label, value in zip(labels, values):
@@ -327,6 +349,7 @@ def plot_speedup(scale: str, tags: tuple[str, str], out: Path) -> None:
     efficiency = speedup / 2.0
     (out / f"speedup_efficiency_{scale}.md").write_text(
         f"# Speedup and parallel efficiency: {scale}\n\n"
+        f"Speedup: {speedup:.4f}x\n\n"
         f"| Metric | Value |\n| --- | ---: |\n"
         f"| Speedup | {speedup:.4f}x |\n| Parallel efficiency | {efficiency:.4f} |\n"
     )
@@ -395,8 +418,24 @@ def plot_bandwidth(tag: str, out: Path) -> None:
         return
     effective = f(match, "effective_bandwidth_mb_s")
     ceiling = 125.0
+    labels = ["effective\n(derived)", "1 Gbps ceiling"]
+    values = [effective, ceiling]
+    colors = ["#f58518", "#bab0ac"]
+    sysdata = rows(Path("logs") / f"system_{tag}_rank0.csv")
+    total_b = [r for r in sysdata
+               if _num(r, "nic_rx_bytes") is not None and _num(r, "nic_tx_bytes") is not None]
+    if total_b:
+        combined = [{**r, "nic_total_bytes":
+                     str(_num(r, "nic_rx_bytes") + _num(r, "nic_tx_bytes"))}
+                    for r in sysdata]
+        rates = [v for v in derive_rate(combined, "nic_total_bytes") if v is not None]
+        if rates:
+            measured = (sum(rates) / len(rates)) / 1e6
+            labels.append("measured\n(NIC)")
+            values.append(measured)
+            colors.append("#4c78a8")
     fig, ax = plt.subplots(figsize=(6, 4))
-    ax.bar(["effective", "1 Gbps ceiling"], [effective, ceiling], color=["#f58518", "#bab0ac"])
+    ax.bar(labels, values, color=colors)
     ax.set(title=f"Communication bandwidth estimate: {tag}", ylabel="MB/s")
     fig.tight_layout()
     fig.savefig(out / f"bandwidth_{tag}.png", dpi=160)
@@ -423,15 +462,175 @@ def plot_scale_consistency(out: Path) -> None:
     plt.close(fig)
 
 
-def write_tables(scale: str, tags: tuple[str, str], out: Path) -> None:
+def train_loss_columns(tag: str) -> tuple[str, str]:
+    """(final-step loss, last-10%-mean loss) strings for a run tag."""
+    losses = [f(r, "loss") for r in rows(Path("logs") / f"run_{tag}_rank0.csv")]
+    if not losses:
+        return "", ""
+    mean = last_window_mean(losses)
+    return str(losses[-1]), ("" if mean is None else f"{mean:.6f}")
+
+
+def write_tables(scale: str, tags: tuple[str, str], out: Path,
+                 pair_complete: bool = True) -> None:
     summary = rows(Path("logs") / "academic_summary.csv")
     selected = [r for r in summary if r.get("run_tag") in tags]
-    speedup = f(selected[0], "wall_clock_s") / f(selected[1], "wall_clock_s")
-    table = [f"# Analysis summary: {scale}", "", "| Run | World | Samples | Wall s | Tokens/s | Train loss | Val loss | Val perplexity |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    table = [f"# Analysis summary: {scale}", "", "| Run | World | Samples | Wall s | Tokens/s | Train loss (final step) | Train loss (last-10% mean) | Val loss | Val perplexity |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for row in selected:
-        table.append("| {run_tag} | {world_size} | {total_samples} | {wall_clock_s} | {tokens_per_sec} | {final_loss} | {final_val_loss} | {final_val_perplexity} |".format(**{key: row.get(key, "") for key in ("run_tag", "world_size", "total_samples", "wall_clock_s", "tokens_per_sec", "final_loss", "final_val_loss", "final_val_perplexity")}))
-    table += ["", f"Speedup: {speedup:.4f}x", f"Parallel efficiency: {speedup / 2:.4f}", ""]
+        final_loss, mean_loss = train_loss_columns(row.get("run_tag", ""))
+        table.append(
+            f"| {row.get('run_tag','')} | {row.get('world_size','')} | "
+            f"{row.get('total_samples','')} | {row.get('wall_clock_s','')} | "
+            f"{row.get('tokens_per_sec','')} | {final_loss} | {mean_loss} | "
+            f"{row.get('final_val_loss','')} | {row.get('final_val_perplexity','')} |")
+    if pair_complete and len(selected) == 2:
+        speedup = f(selected[0], "wall_clock_s") / f(selected[1], "wall_clock_s")
+        table += ["", f"Speedup: {speedup:.4f}x", f"Parallel efficiency: {speedup / 2:.4f}", ""]
+    else:
+        table += ["", "Pair incomplete — no speedup claimed.", ""]
     (out / f"summary_{scale}.md").write_text("\n".join(table))
+
+
+def _peak_mean(data: list[dict], key: str):
+    vals = [v for v in (_num(r, key) for r in data) if v is not None]
+    if not vals:
+        return None, None
+    return max(vals), sum(vals) / len(vals)
+
+
+def _fmt_pair(peak, mean, fmt="{:.1f}"):
+    if peak is None:
+        return "n/a"
+    return f"{fmt.format(peak)} (mean {fmt.format(mean)})"
+
+
+def _measured_nic_mbps(tag: str):
+    """Mean combined NIC throughput (Mbps) from system counters, or None."""
+    data = rows(Path("logs") / f"system_{tag}_rank0.csv")
+    if not data:
+        return None
+    combined = [{**r, "nic_total_bytes":
+                 "" if None in (_num(r, "nic_rx_bytes"), _num(r, "nic_tx_bytes"))
+                 else str(_num(r, "nic_rx_bytes") + _num(r, "nic_tx_bytes"))}
+                for r in data]
+    rates = [v for v in derive_rate(combined, "nic_total_bytes") if v is not None]
+    return (sum(rates) / len(rates)) * 8 / 1e6 if rates else None
+
+
+def write_demo_report(scale: str, tags: tuple[str, str], out: Path,
+                      pair_complete: bool) -> None:
+    summary = rows(Path("logs") / "academic_summary.csv")
+    selected = {r.get("run_tag"): r for r in summary if r.get("run_tag") in tags}
+    lines = [f"# Demo report: {scale}", ""]
+    if pair_complete:
+        lines.append("Pair complete: both runs present; cross-run claims below are valid.")
+    else:
+        lines.append("Pair incomplete — missing: " +
+                     ", ".join(missing_for(scale)) +
+                     ". Per-run charts only; no speedup is claimed.")
+    lines += ["", "## Runs", "",
+              "| Run | World | Samples | Wall s | Tokens/s | Train loss (final step) | Train loss (last-10% mean) | Val loss | Val perplexity |",
+              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for tag in tags:
+        row = selected.get(tag)
+        if row is None:
+            continue
+        final_loss, mean_loss = train_loss_columns(tag)
+        lines.append(
+            f"| {tag} | {row.get('world_size','')} | {row.get('total_samples','')} | "
+            f"{row.get('wall_clock_s','')} | {row.get('tokens_per_sec','')} | "
+            f"{final_loss} | {mean_loss} | {row.get('final_val_loss','')} | "
+            f"{row.get('final_val_perplexity','')} |")
+    if pair_complete and all(t in selected for t in tags):
+        speedup = f(selected[tags[0]], "wall_clock_s") / f(selected[tags[1]], "wall_clock_s")
+        lines += ["", f"Speedup: {speedup:.4f}x",
+                  f"Parallel efficiency: {speedup / 2:.4f}"]
+    lines += ["", "## Validation overhead", "",
+              "| Run | Validation s | % of wall |", "| --- | ---: | ---: |"]
+    for tag in tags:
+        row = selected.get(tag)
+        if row is None:
+            continue
+        wall = f(row, "wall_clock_s")
+        val = f(row, "validation_wall_clock_s")
+        pct = (val / wall * 100.0) if wall > 0 else 0.0
+        lines.append(f"| {tag} | {val} | {pct:.1f} |")
+    lines += ["", "## System metrics (per rank)", ""]
+    for tag in tags:
+        if tag not in selected:
+            continue
+        for rank in (0, 1):
+            data = rows(Path("logs") / f"system_{tag}_rank{rank}.csv")
+            if not data:
+                continue
+            gpu_clk, _ = _peak_mean(data, "gpu_clock_sm_mhz")
+            gpu_tmp, _ = _peak_mean(data, "gpu_temp_c")
+            gpu_pow, _ = _peak_mean(data, "gpu_power_w")
+            cpu_tmp, _ = _peak_mean(data, "cpu_temp_c")
+            cpu_freq, _ = _peak_mean(data, "cpu_freq_avg_khz")
+            used = [(_num(r, "mem_total_kib") - _num(r, "mem_available_kib")) / 1024.0
+                    for r in data
+                    if None not in (_num(r, "mem_total_kib"), _num(r, "mem_available_kib"))]
+            lines.append(
+                f"- `{tag}` rank {rank}: GPU SM clock peak {_fmt_pair(gpu_clk, gpu_clk)}, "
+                f"GPU temp peak {_fmt_pair(gpu_tmp, gpu_tmp)}, "
+                f"GPU power peak {_fmt_pair(gpu_pow, gpu_pow)} W, "
+                f"CPU freq peak {_fmt_pair(cpu_freq, cpu_freq)} kHz, "
+                f"CPU temp peak {_fmt_pair(cpu_tmp, cpu_tmp)}, "
+                f"RAM used peak {max(used):.1f} MiB" if used else
+                f"- `{tag}` rank {rank}: GPU temp peak {_fmt_pair(gpu_tmp, gpu_tmp)}")
+    lines += ["", "## Networking — protocol, packet sizes and format", "",
+              "On the wire the training traffic is ordinary Ethernet/IP/TCP "
+              "segments between the two laptops over the direct link; packet "
+              "sizes are bounded by the link MTU and TCP segmentation, not by "
+              "gradient message boundaries. Logically, PyTorch DDP flattens "
+              "the fp16 LoRA gradients (trainable bytes per run are in the "
+              "summary table) into buckets and all-reduces each bucket once "
+              "per optimizer update over NCCL sockets; the base model stays "
+              "frozen so only LoRA gradients traverse the link. NIC counters "
+              "below are whole-interface: on this dedicated point-to-point "
+              "link during training they are dominated by NCCL, and the "
+              "report says so rather than claiming per-process attribution.",
+              ""]
+    for tag in tags:
+        if not tag.startswith("2node") or tag not in selected:
+            continue
+        meta_path = Path("logs") / tag / "metadata.json"
+        link = {}
+        if meta_path.exists():
+            try:
+                link = json.loads(meta_path.read_text()).get("link", {}) or {}
+            except (ValueError, OSError):
+                link = {}
+        measured = _measured_nic_mbps(tag)
+        derived = f(selected[tag], "effective_bandwidth_mb_s")
+        lines.append(
+            f"- `{tag}` link facts: iface={link.get('iface', 'not recorded')}, "
+            f"mtu={link.get('mtu', 'not recorded')}, "
+            f"speed={link.get('speed', 'not recorded')}, "
+            f"duplex={link.get('duplex', 'not recorded')}. "
+            f"Measured NIC throughput (mean): "
+            f"{'n/a' if measured is None else f'{measured:.1f} Mbps'}; "
+            f"derived effective bandwidth: {derived} MB/s "
+            f"(derived from LoRA bytes / comm-hook time; measured is from "
+            f"NIC counters — compare, do not conflate).")
+    lines += ["", "Packet-size evidence is in each run's `network_<tag>.png` "
+              "(mean bytes/packet and Mbps vs the 1 Gbps line) and in the "
+              "capture summary below.", "", "## Packet capture (short slice)", ""]
+    captures = sorted(Path("logs", "capture").glob("*.summary.txt")) \
+        if Path("logs", "capture").exists() else []
+    if captures:
+        lines += ["```text", captures[-1].read_text().strip(), "```", ""]
+    else:
+        lines += ["not captured", ""]
+    lines += ["## Caveats", "",
+              "- Single run per configuration: no repeats, hence no uncertainty intervals.",
+              "- Bandwidth: NIC figures are measured at the interface; effective "
+              "bandwidth is derived. They answer different questions.",
+              "- GPU utilization is sampled ~1 Hz and saturates near 100% in "
+              "these runs; clocks/temp/power are the informative traces.",
+              ""]
+    (out / f"demo_report_{scale}.md").write_text("\n".join(lines))
 
 
 def main() -> None:
@@ -440,23 +639,32 @@ def main() -> None:
     args = parser.parse_args()
     scales = CAMPAIGNS if args.scale == "all" else {args.scale: CAMPAIGNS[args.scale]}
     for scale in scales:
-        tags = require_complete(scale)
+        tags = CAMPAIGNS[scale]
+        pair_complete = not missing_for(scale)
+        if not pair_complete:
+            print(f"note: pair incomplete for {scale}: "
+                  f"missing {', '.join(missing_for(scale))} — "
+                  "per-run charts only, no speedup claimed")
         out = Path("logs") / "analysis" / scale
         out.mkdir(parents=True, exist_ok=True)
-        plot_loss(scale, tags, out)
-        validation_by_tokens(scale, tags, out)
-        plot_throughput(scale, tags, out)
-        plot_speedup(scale, tags, out)
-        plot_quality(scale, tags, out)
+        if pair_complete:
+            plot_loss(scale, tags, out)
+            validation_by_tokens(scale, tags, out)
+            plot_throughput(scale, tags, out)
+            plot_speedup(scale, tags, out)
+            plot_quality(scale, tags, out)
         for tag in tags:
+            if not rows(Path("logs") / f"run_{tag}_rank0.csv"):
+                continue
             plot_gpu(tag, out)
             plot_system_charts(tag, out)
             plot_breakdown(tag, out)
             plot_vram(tag, out)
             plot_bandwidth(tag, out)
-            if tag.startswith("2node"):
+            if pair_complete and tag.startswith("2node"):
                 plot_comm_stability(tag, out)
-        write_tables(scale, tags, out)
+        write_tables(scale, tags, out, pair_complete=pair_complete)
+        write_demo_report(scale, tags, out, pair_complete=pair_complete)
     if args.scale == "all":
         plot_scale_consistency(Path("logs") / "analysis")
 

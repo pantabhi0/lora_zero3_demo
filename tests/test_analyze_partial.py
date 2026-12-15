@@ -1,12 +1,21 @@
 """Unit tests for Task 3/4 analyze helpers: rates, blanks, partial pairs."""
 
 import csv
+import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from src.analyze import avg_packet_size, derive_rate, plot_system_charts
+import src.analyze as analyze
+from src.analyze import (
+    avg_packet_size,
+    derive_rate,
+    last_window_mean,
+    plot_system_charts,
+)
 from src.metrics import SYSTEM_COLUMNS
 
 
@@ -96,6 +105,110 @@ class TestPlotSystemCharts(unittest.TestCase):
     def test_no_system_csv_is_note_not_crash(self):
         plot_system_charts("baseline_1k", self.out)  # historical fixture
         self.assertEqual(list(self.out.glob("*.png")), [])
+
+
+class TestLastWindowMean(unittest.TestCase):
+    def test_window_mean_and_edges(self):
+        self.assertAlmostEqual(last_window_mean([1.0] * 5 + [0.5] * 5), 0.5)
+        self.assertEqual(last_window_mean([2.0]), 2.0)
+        self.assertIsNone(last_window_mean([]))
+
+
+SUMMARY_HEADER = (
+    "run_tag,world_size,rank,total_samples,total_updates,wall_clock_s,"
+    "samples_per_sec,tokens_per_sec,compute_ms_per_update_avg,"
+    "comm_ms_per_update_avg,comm_pct_of_step,extrapolated_epoch_s,"
+    "final_loss,loss_criterion_met,train_wall_clock_s,"
+    "validation_wall_clock_s,data_ms_per_update_avg,other_ms_per_update_avg,"
+    "peak_vram_allocated_mib,peak_vram_reserved_mib,trainable_param_bytes,"
+    "effective_bandwidth_mb_s,bandwidth_utilization_pct,final_val_loss,"
+    "final_val_perplexity"
+)
+
+
+def write_minimal_run(logs: Path, tag: str, world: int, updates: int,
+                      wall_s: float, val_s: float, losses: list) -> None:
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / tag).mkdir(exist_ok=True)
+    (logs / tag / "metadata.json").write_text(json.dumps(
+        {"run_tag": tag, "world_size": world}))
+    ranks = (0, 1) if world == 2 else (0,)
+    for rank in ranks:
+        with open(logs / f"run_{tag}_rank{rank}.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["step", "loss", "samples_processed", "tokens_seen"])
+            for i, loss in enumerate(losses, 1):
+                w.writerow([i, loss, i * 4 * world, i * 1000])
+        with open(logs / f"timing_{tag}_rank{rank}.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["step", "compute_ms", "comm_ms", "data_ms", "eval_ms", "other_ms"])
+            for i in range(updates):
+                w.writerow([i, 9000, 280 if world == 2 else 0, 6, 0, 10])
+        with open(logs / f"validation_{tag}_rank{rank}.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["step", "tokens_seen", "val_loss", "val_perplexity", "eval_ms"])
+            w.writerow([updates, updates * 1000, "0.6", "1.82", "85000"])
+        with open(logs / f"gpu_{tag}_rank{rank}.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["timestamp", "elapsed_s", "rank", "gpu_index",
+                        "utilization_gpu_pct", "memory_used_mib"])
+            w.writerow(["1700000000.0", "0.0", rank, "0", "100", "1636"])
+
+
+class TestPartialPairMain(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self._cwd = os.getcwd()
+        os.chdir(self._td.name)
+        self.logs = Path("logs")
+
+    def tearDown(self):
+        os.chdir(self._cwd)
+        self._td.cleanup()
+
+    def _summary(self, rows):
+        self.logs.mkdir(exist_ok=True)
+        with open(self.logs / "academic_summary.csv", "w", newline="") as fh:
+            fh.write(SUMMARY_HEADER + "\n")
+            for r in rows:
+                fh.write(",".join(r) + "\n")
+
+    def test_baseline_only_no_speedup_anywhere(self):
+        losses = [1.0] * 9 + [0.5]
+        write_minimal_run(self.logs, "baseline_1k", 1, 10, 100.0, 20.0, losses)
+        self._summary([["baseline_1k", "1", "0", "1000", "10", "100.0",
+                        "10", "26.8", "9000", "0", "0", "100", "0.5", "0",
+                        "80", "20", "6", "10", "1631", "1860", "35192832",
+                        "0", "0", "0.6", "1.82"]])
+        with mock.patch.object(sys, "argv", ["analyze", "--scale", "1k"]):
+            analyze.main()  # must not SystemExit on incomplete pair
+        out = self.logs / "analysis" / "1k"
+        report = (out / "demo_report_1k.md").read_text()
+        self.assertIn("incomplete", report)
+        self.assertNotIn("Speedup:", report)
+        self.assertFalse((out / "speedup_efficiency_1k.md").exists())
+        self.assertIn("Validation overhead", report)
+        self.assertIn("20", report)  # validation seconds, on its own line
+
+    def test_complete_pair_prints_speedup_and_train_columns(self):
+        losses = [1.0] * 9 + [0.5]
+        write_minimal_run(self.logs, "baseline_1k", 1, 10, 100.0, 20.0, losses)
+        write_minimal_run(self.logs, "2node_1k", 2, 5, 50.0, 10.0, losses[:5])
+        self._summary([
+            ["baseline_1k", "1", "0", "1000", "10", "100.0", "10", "26.8",
+             "9000", "0", "0", "100", "0.5", "0", "80", "20", "6", "10",
+             "1631", "1860", "35192832", "0", "0", "0.6", "1.82"],
+            ["2node_1k", "2", "0", "1000", "5", "50.0", "20", "52.8",
+             "9000", "280", "3.0", "50", "0.9", "0", "40", "10", "56", "12",
+             "1665", "1924", "35192832", "124.0", "99.0", "0.57", "1.77"],
+        ])
+        with mock.patch.object(sys, "argv", ["analyze", "--scale", "1k"]):
+            analyze.main()
+        out = self.logs / "analysis" / "1k"
+        report = (out / "demo_report_1k.md").read_text()
+        self.assertIn("Speedup: 2.0000x", report)
+        self.assertIn("last-10% mean", report)
+        self.assertTrue((out / "speedup_efficiency_1k.md").exists())
 
 
 if __name__ == "__main__":
