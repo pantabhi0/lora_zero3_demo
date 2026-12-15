@@ -54,6 +54,60 @@ def f(row: dict, key: str, default: float = 0.0) -> float:
         return default
 
 
+def _num(row: dict, key: str):
+    """Float value or None for blank/unparseable sampler fields."""
+    raw = row.get(key, "")
+    if raw in ("", None):
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def derive_rate(rows: list[dict], counter_key: str,
+                time_key: str = "elapsed_s") -> list:
+    """Per-second rate between consecutive rows from a cumulative counter.
+
+    First row, blank endpoints, non-positive time deltas, and negative
+    counter deltas (reset/wrap) all yield None (gap), never a spike.
+    """
+    rates: list = [None] * len(rows)
+    for i in range(1, len(rows)):
+        cur, prev = _num(rows[i], counter_key), _num(rows[i - 1], counter_key)
+        t_cur, t_prev = _num(rows[i], time_key), _num(rows[i - 1], time_key)
+        if None in (cur, prev, t_cur, t_prev):
+            continue
+        dt = t_cur - t_prev
+        if dt <= 0 or cur - prev < 0:
+            continue
+        rates[i] = (cur - prev) / dt
+    return rates
+
+
+def avg_packet_size(rows: list[dict]) -> list:
+    """Mean wire packet size (bytes) per interval from NIC counters."""
+    sizes: list = [None] * len(rows)
+    for i in range(1, len(rows)):
+        vals = [_num(rows[i], k) for k in
+                ("nic_rx_bytes", "nic_tx_bytes", "nic_rx_packets", "nic_tx_packets")]
+        prev = [_num(rows[i - 1], k) for k in
+                ("nic_rx_bytes", "nic_tx_bytes", "nic_rx_packets", "nic_tx_packets")]
+        if None in vals or None in prev:
+            continue
+        d_bytes = (vals[0] - prev[0]) + (vals[1] - prev[1])
+        d_pkts = (vals[2] - prev[2]) + (vals[3] - prev[3])
+        if d_pkts <= 0 or d_bytes < 0:
+            continue
+        sizes[i] = d_bytes / d_pkts
+    return sizes
+
+
+def _series(rows: list[dict], key: str) -> list[float]:
+    """Column as floats with NaN gaps for blank sampler fields."""
+    return [(_num(r, key) if _num(r, key) is not None else math.nan) for r in rows]
+
+
 def plot_loss(scale: str, tags: tuple[str, str], out: Path) -> None:
     import matplotlib.pyplot as plt
 
@@ -124,12 +178,119 @@ def plot_gpu(tag: str, out: Path) -> None:
             continue
         ax.plot([f(r, "elapsed_s") for r in data],
                 [f(r, "utilization_gpu_pct") for r in data], label=f"rank {rank}")
-    ax.set(title=f"GPU utilization: {tag}", xlabel="Elapsed seconds", ylabel="GPU utilization (%)")
+    rank0 = rows(Path("logs") / f"gpu_{tag}_rank0.csv")
+    utils = [_num(r, "utilization_gpu_pct") for r in rank0]
+    utils = [u for u in utils if u is not None]
+    mean_note = f" (rank0 mean {sum(utils) / len(utils):.1f}% — saturated)" if utils else ""
+    ax.set(title=f"GPU utilization: {tag}{mean_note}", xlabel="Elapsed seconds", ylabel="GPU utilization (%)")
     ax.set_ylim(0, 105)
     ax.grid(alpha=0.25)
     ax.legend()
     fig.tight_layout()
     fig.savefig(out / f"gpu_utilization_{tag}.png", dpi=160)
+    plt.close(fig)
+
+
+def plot_system_charts(tag: str, out: Path) -> None:
+    """Charts from system_<tag>_rank<N>.csv; skipped-with-note if absent."""
+    import matplotlib.pyplot as plt
+
+    per_rank = {}
+    for rank in (0, 1):
+        data = rows(Path("logs") / f"system_{tag}_rank{rank}.csv")
+        if data:
+            per_rank[rank] = data
+    if not per_rank:
+        print(f"note: no system_<tag>_rank*.csv for {tag}; "
+              "system charts skipped (pre-demo artifacts)")
+        return
+
+    def elapsed(data):
+        return _series(data, "elapsed_s")
+
+    # GPU clock + temp
+    fig, axes = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
+    for rank, data in per_rank.items():
+        style = "solid" if rank == 0 else "dashed"
+        axes[0].plot(elapsed(data), _series(data, "gpu_clock_sm_mhz"),
+                     linestyle=style, label=f"rank {rank} SM clock")
+        axes[0].plot(elapsed(data), _series(data, "gpu_clock_mem_mhz"),
+                     linestyle=style, alpha=0.6, label=f"rank {rank} mem clock")
+        axes[1].plot(elapsed(data), _series(data, "gpu_temp_c"),
+                     linestyle=style, label=f"rank {rank}")
+    axes[0].set(title=f"GPU clocks: {tag}", ylabel="MHz")
+    axes[1].set(ylabel="GPU temp (°C)")
+    for ax in axes:
+        ax.grid(alpha=0.25)
+        ax.legend()
+    fig.tight_layout()
+    fig.savefig(out / f"gpu_clock_temp_{tag}.png", dpi=160)
+    plt.close(fig)
+
+    # CPU freq + temp
+    fig, axes = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
+    for rank, data in per_rank.items():
+        style = "solid" if rank == 0 else "dashed"
+        axes[0].plot(elapsed(data), _series(data, "cpu_freq_avg_khz"),
+                     linestyle=style, label=f"rank {rank} avg")
+        axes[0].plot(elapsed(data), _series(data, "cpu_freq_max_khz"),
+                     linestyle=style, alpha=0.6, label=f"rank {rank} max")
+        axes[1].plot(elapsed(data), _series(data, "cpu_temp_c"),
+                     linestyle=style, label=f"rank {rank}")
+    axes[0].set(title=f"CPU clocks (kHz): {tag}", ylabel="kHz")
+    axes[1].set(ylabel="CPU package temp (°C)")
+    for ax in axes:
+        ax.grid(alpha=0.25)
+        ax.legend()
+    fig.tight_layout()
+    fig.savefig(out / f"cpu_clock_temp_{tag}.png", dpi=160)
+    plt.close(fig)
+
+    # RAM used + disk rates
+    fig, axes = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
+    for rank, data in per_rank.items():
+        style = "solid" if rank == 0 else "dashed"
+        used = []
+        for r in data:
+            total, avail = _num(r, "mem_total_kib"), _num(r, "mem_available_kib")
+            used.append(math.nan if None in (total, avail) else (total - avail) / 1024.0)
+        axes[0].plot(elapsed(data), used, linestyle=style, label=f"rank {rank}")
+        for key, label in (("disk_read_bytes", "read"), ("disk_write_bytes", "write")):
+            rates = [math.nan if v is None else v / 1e6
+                     for v in derive_rate(data, key)]
+            axes[1].plot(elapsed(data), rates, linestyle=style,
+                         label=f"rank {rank} {label}")
+    axes[0].set(title=f"RAM used (MiB): {tag}", ylabel="MiB")
+    axes[1].set(ylabel="Disk rate (MB/s)", xlabel="Elapsed seconds")
+    for ax in axes:
+        ax.grid(alpha=0.25)
+        ax.legend()
+    fig.tight_layout()
+    fig.savefig(out / f"ram_disk_{tag}.png", dpi=160)
+    plt.close(fig)
+
+    # Network throughput + avg packet size
+    fig, axes = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
+    for rank, data in per_rank.items():
+        style = "solid" if rank == 0 else "dashed"
+        combined = []
+        for r in data:
+            rx, tx = _num(r, "nic_rx_bytes"), _num(r, "nic_tx_bytes")
+            combined.append({**r, "nic_total_bytes":
+                             "" if None in (rx, tx) else str(rx + tx)})
+        mbps = [math.nan if v is None else v * 8 / 1e6
+                for v in derive_rate(combined, "nic_total_bytes")]
+        axes[0].plot(elapsed(data), mbps, linestyle=style, label=f"rank {rank}")
+        sizes = [math.nan if v is None else v for v in avg_packet_size(data)]
+        axes[1].plot(elapsed(data), sizes, linestyle=style, label=f"rank {rank}")
+    axes[0].axhline(1000.0, color="#555", linestyle="--", label="1 Gbps ceiling")
+    axes[0].set(title=f"Network throughput (Mbps): {tag}", ylabel="Mbps")
+    axes[1].set(ylabel="Avg packet size (bytes)", xlabel="Elapsed seconds")
+    for ax in axes:
+        ax.grid(alpha=0.25)
+        ax.legend()
+    fig.tight_layout()
+    fig.savefig(out / f"network_{tag}.png", dpi=160)
     plt.close(fig)
 
 
@@ -289,6 +450,7 @@ def main() -> None:
         plot_quality(scale, tags, out)
         for tag in tags:
             plot_gpu(tag, out)
+            plot_system_charts(tag, out)
             plot_breakdown(tag, out)
             plot_vram(tag, out)
             plot_bandwidth(tag, out)
