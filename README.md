@@ -4,28 +4,37 @@ Two-node fp16 LoRA fine-tuning of `Qwen/Qwen2.5-0.5B` over direct gigabit
 Ethernet. One GTX 1650 is compared with two GTX 1650 laptops using plain
 PyTorch DDP.
 
-The repository contains the complete four-run academic campaign, static
-figures, WebUI, inference page, Docker image workflow, and measured report.
+The repository contains the completed academic campaign (current bare-metal
+demo 1k pair plus the archived long pair), static figures, WebUI, inference
+page, Docker image workflow, and measured report.
 
 ## Academic Results
 
-Academic conclusions use exactly these four runs. Historical `baseline` and
-`default` artifacts are excluded.
+Academic conclusions use exactly these four tags. Historical `baseline` and
+`default` artifacts are excluded. Headline numbers below are the current
+demo campaign (1k pair, bare-metal, 1 Hz system sampler). The previous
+four-run campaign, including the long pair, is archived under
+`logs_prev_campaign/` and was not re-run.
 
 | Run | Samples | Updates | Wall clock | Tokens/sec | Final val loss | Final val PPL |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `baseline_1k` | 1000 | 250 | 3286.125 s | 26.807 | 0.606460 | 1.833927 |
-| `2node_1k` | 1000 | 125 | 1668.567 s | 52.795 | 0.572788 | 1.773204 |
-| `baseline_long` | 3288 | 822 | 8841.677 s | 31.929 | 0.567638 | 1.764096 |
-| `2node_long` | 3288 | 411 | 4475.444 s | 63.080 | 0.565360 | 1.760081 |
+| `baseline_1k` | 1000 | 250 | 3252.685 s | 27.083 | 0.606460 | 1.833927 |
+| `2node_1k` | 1000 | 125 | 1651.994 s | 53.325 | 0.572818 | 1.773258 |
 
 | Scale | Speedup | Parallel efficiency | DDP comm share |
 | --- | ---: | ---: | ---: |
-| 1k | 1.969x | 98.47% | 2.87% |
-| Long | 1.976x | 98.78% | 2.93% |
+| 1k | 1.9689x | 98.45% | 3.79% |
+
+Archived historical long pair (`logs_prev_campaign/`): `baseline_long`
+3288 samples / 822 updates / 8841.677 s / 31.929 tok/s / val loss 0.567638,
+`2node_long` 3288 / 411 / 4475.444 s / 63.080 tok/s / val loss 0.565360;
+speedup 1.976x, comm share 2.93%.
 
 Quality uses held-out response-only validation loss/perplexity. Prompt tokens
-are masked with `-100`; historical loss values are not comparable.
+are masked with `-100`; historical loss values are not comparable. The
+current demo report also covers networking evidence (link facts, measured
+NIC bytes/rates, 60 s TCP capture) and 1 Hz system metrics in
+`logs/analysis/1k/demo_report_1k.md`.
 
 Full evaluation: [`report.md`](report.md).
 
@@ -384,20 +393,22 @@ uv run python -m src.analyze --scale long
 uv run python -m src.analyze --scale all
 ```
 
-Outputs:
+The current `logs/` contains only the demo 1k pair, so `logs/analysis/`
+currently has only `1k/`; the historical long figures are archived under
+`logs_prev_campaign/analysis/long/`. Generated outputs include:
 
 ```text
-logs/analysis/1k/
-logs/analysis/long/
-logs/analysis/speedup_consistency.png
+logs/analysis/1k/loss_tokens_1k.png
+logs/analysis/1k/throughput_1k.png
+logs/analysis/1k/speedup_efficiency_1k.png
+logs/analysis/1k/validation_tokens_1k.md
+logs/analysis/1k/comm_stability_2node_1k.png
+logs/analysis/1k/demo_report_1k.md
+logs/analysis/1k/gpu_clock_temp_*.png
+logs/analysis/1k/cpu_clock_temp_*.png
+logs/analysis/1k/ram_disk_*.png
+logs/analysis/1k/network_*.png
 ```
-
-Figures include loss/validation loss versus `tokens_seen`, throughput bars,
-speedup/efficiency, GPU utilization over time, compute/comm/data/validation/
-other time breakdown, effective bandwidth versus the 125 MB/s ceiling, peak
-VRAM, communication-stability rolling average, final validation quality, and
-cross-scale speedup consistency. Markdown summaries and token-aligned
-validation comparison tables are generated alongside the PNGs.
 
 The analysis command refuses incomplete pair artifacts. It uses only the four
 academic tags and measured values.
@@ -607,30 +618,36 @@ academic report and analysis.
 
 ## Demo Runbook (bare-metal metrics campaign)
 
-One entrypoint for the supervisor demo re-run (1-node + 2-node at 1k and
-long). Design: `docs/superpowers/specs/2026-12-15-demo-metrics-design.md`.
-Docker remains the final step — it is not used during this campaign.
+One entrypoint for the supervisor demo re-run (1-node + 2-node, 1k scale
+only: `baseline_1k`, `2node_1k`). Design:
+`docs/superpowers/specs/2026-12-15-demo-metrics-design.md`. This campaign
+ran bare-metal; the Docker rebuild/verification was skipped (out of scope
+for the demo campaign).
 
 ```bash
 scripts/run_demo.sh check          # read-only preflight (env/GPU/sensors/NIC/peer/ssh)
 scripts/run_demo.sh sync           # copy project to B (excludes logs/, hf_cache/, .venv/)
 scripts/run_demo.sh hello          # NCCL smoke test — run on BOTH nodes together
 scripts/run_demo.sh single-1k      # baseline_1k  (configs/lora_config.yaml)
-scripts/run_demo.sh single-long    # baseline_long
 scripts/run_demo.sh pair-1k        # 2node_1k  (one-terminal detached-ssh, see below)
-scripts/run_demo.sh pair-long      # 2node_long
 scripts/run_demo.sh capture 60     # 60 s tcpdump slice on the training link
 scripts/run_demo.sh backup-logs    # mv logs -> logs_prev_campaign (once, before campaign)
-scripts/run_demo.sh analyze 1k     # charts + demo_report_1k.md (or long|all)
+scripts/run_demo.sh analyze 1k     # charts + demo_report_1k.md (or all)
 scripts/capture.sh 60              # standalone capture (same as run_demo.sh capture)
 uv run python -m src.tui --tag 2node_1k   # viewer: loss tail + latest sampler row
 ```
 
-`pair-*` launches B detached over passwordless SSH (pid logged on B at
-`logs/demo_<tag>_rank1.log`), waits for B's config-hash line, then runs A
-in the foreground; killing A also stops B. Without passwordless SSH it
-falls back to printing the exact two-terminal commands. Long-running
-subcommands ask for confirmation unless `DEMO_ASSUME_YES=1` (smoke tests).
+`pair-*` launches B detached over passwordless SSH (`setsid`, B log
+`logs/demo_<tag>_rank1.log`, pid = process group on B). B blocks in
+`dist.init_process_group` until A joins (rank 1 prints its config hash
+only after that), so the launcher confirms B is still alive, then runs A
+in the foreground. If A exits abnormally or the launcher is interrupted,
+it kills B's process group. Both ranks write their own
+`.training_active` marker under their output dir, so an interrupted run
+leaves a marker on each node; clear each one deliberately after
+inspecting partial artifacts. Without passwordless SSH it falls back to
+printing the exact two-terminal commands. Long-running subcommands ask
+for confirmation unless `DEMO_ASSUME_YES=1` (smoke tests).
 
 Per-run sampler output: `logs/system_<tag>_rank<N>.csv` (1 Hz raw
 counters: GPU/CPU clocks + temps, RAM, disk, NIC). Analysis derives rates;
@@ -638,11 +655,20 @@ unreadable fields (e.g. CPU temp on a host without coretemp) are blank,
 never fatal — except `nvidia-smi`, which still fails the run up front.
 
 Campaign order: `check` on both nodes → `hello` → tiny smoke runs →
-`backup-logs` → sync → the four runs → `analyze`. An interrupted run
-leaves `logs/.training_active`; inspect and clear it deliberately — the
-launcher refuses to start over it. Networking evidence for the report:
-link facts in each run's `metadata.json` (`link` key), measured NIC rates
-in `network_<tag>.png`, and one short `logs/capture/*.summary.txt`.
+`backup-logs` → sync → the two 1k runs (`baseline_1k`, `2node_1k`) →
+`analyze 1k`. An interrupted run leaves `.training_active` under each
+node's output dir (`logs/.training_active` for the campaign); inspect
+partial artifacts and clear each marker deliberately — the launcher
+refuses to start over its own node's marker. Networking evidence for the
+report: link facts in each run's `metadata.json` (`link` key), measured
+NIC rates in `network_<tag>.png`, and one short capture slice at
+`logs/capture/capture_<host>_<timestamp>.pcap` + sibling `.summary.txt`
+(protocol tally, packet-length histogram, top talkers, link MTU/speed/MSS;
+captured IP lengths above MTU are TSO/GRO super-packets and are annotated
+with the estimated MTU-bounded on-wire segment count). `demo_report_1k.md`
+embeds the latest `logs/capture/*.summary.txt`; the smoke capture is
+preserved in the fresh `logs/capture/` across `backup-logs` (and can be
+re-summarized with `scripts/capture.sh --summarize <pcap> [secs]`).
 
 ## Development Checks
 

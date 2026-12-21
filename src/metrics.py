@@ -285,6 +285,18 @@ def collect_link_facts(iface: str) -> Dict[str, str]:
                 facts[wanted[parts[0] + ":"]] = parts[1].strip()
     except (OSError, subprocess.SubprocessError):
         pass
+    try:
+        result = subprocess.run(
+            ["ethtool", "-i", iface], check=True, capture_output=True,
+            text=True, timeout=10,
+        )
+        for line in result.stdout.splitlines():
+            key, sep, val = line.partition(":")
+            if sep and key.strip() == "driver":
+                facts["driver"] = val.strip()
+                break
+    except (OSError, subprocess.SubprocessError):
+        pass
     return facts
 
 

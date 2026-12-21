@@ -5,10 +5,14 @@
 **Dataset:** `sahil2801/CodeAlpaca-20k`
 **Hardware:** two GTX 1650 4 GB laptops, Turing capability 7.5
 **Network:** direct 1 Gbps Ethernet, approximately 0.58 ms ping latency
-**Academic runs:** exactly four: `baseline_1k`, `2node_1k`, `baseline_long`, `2node_long`
+**Current campaign:** bare-metal demo metrics campaign, 1k pair:
+`baseline_1k`, `2node_1k`
+**Archived campaign:** previous four-run campaign (including `baseline_long`,
+`2node_long`) moved aside to `logs_prev_campaign/` and not re-run
 
 Historical `baseline` and `default` artifacts are excluded from all academic
-results in this report.
+results in this report. Long-pair figures below are labelled as archived
+historical values and come from `logs_prev_campaign/`.
 
 ---
 
@@ -16,23 +20,26 @@ results in this report.
 
 The campaign measured single-GPU LoRA fine-tuning against two-node PyTorch DDP
 using identical models, fixed seed, disjoint held-out validation data, and
-equal total sample budgets within each pair.
+equal total sample budgets within each pair. The current demo campaign
+re-ran the 1k pair bare-metal with the 1 Hz system sampler and networking
+evidence enabled.
 
 | Scale | 1-node wall | 2-node wall | Speedup | 2-node comm share |
 | --- | ---: | ---: | ---: | ---: |
-| 1k | 3286.125 s | 1668.567 s | **1.969x** | 2.87% |
-| Long | 8841.677 s | 4475.444 s | **1.976x** | 2.93% |
+| 1k (current demo) | 3252.685 s | 1651.994 s | **1.9689x** | 3.79% |
+| Long (archived) | 8841.677 s | 4475.444 s | **1.976x** | 2.93% |
 
 Parallel efficiency, defined as `speedup / 2`, was:
 
 | Scale | Efficiency |
 | --- | ---: |
-| 1k | 98.47% |
-| Long | 98.78% |
+| 1k (current demo) | 98.45% |
+| Long (archived) | 98.78% |
 
-The speedup is consistent across both scales. The long-run result does not
-support a claim about arbitrary GPU counts or heterogeneous scaling; this
-campaign has only one GPU per node and two nodes.
+The 1k speedup (1.9689x) is consistent with the archived 1k result (1.969x)
+and with the archived long result (1.976x). This does not support a claim
+about arbitrary GPU counts or heterogeneous scaling; this campaign has only
+one GPU per node and two nodes.
 
 Primary quality metric is held-out response-only validation loss/perplexity.
 The corrected academic label construction masks prompt tokens with `-100`.
@@ -50,7 +57,7 @@ The full dataset is shuffled once with seed `42`. The first 100 shuffled
 examples are permanently reserved for validation. Training subsets are then
 selected only from the remaining examples.
 
-This produces the same disjoint validation set for all four runs:
+This produces the same disjoint validation set for all runs:
 
 ```text
 full CodeAlpaca-20k
@@ -73,7 +80,7 @@ Only response tokens contribute to causal-LM loss.
 | Pair | Training samples | 1-node updates | 2-node updates | Final tokens seen |
 | --- | ---: | ---: | ---: | ---: |
 | 1k | 1000 | 250 | 125 | 88092 |
-| Long | 3288 | 822 | 411 | 282309 |
+| Long (archived) | 3288 | 822 | 411 | 282309 |
 
 The per-GPU configuration is batch size 1 and gradient accumulation 4.
 Therefore:
@@ -111,12 +118,17 @@ New metrics use independent timers:
 - loader plus host-to-device data time
 - validation duration
 - explicit residual time
-- 1 Hz `nvidia-smi` telemetry
+- 1 Hz `nvidia-smi` telemetry (`gpu_*.csv`)
+- 1 Hz per-rank system sampler (`system_*.csv`): GPU/CPU clocks, temps,
+  power, CPU utilization, RAM, disk, NIC counters
 - peak allocated/reserved VRAM
+- link facts (`ethtool` speed/duplex/MTU/driver) in run metadata
+- one ~60 s packet-capture slice on the training link
 
 Comm bandwidth is an effective payload estimate based on measured LoRA payload
 bytes and comm duration, compared against the theoretical 125 MB/s Ethernet
-ceiling. It is not packet-level network instrumentation.
+ceiling. It is complemented (not replaced) by NIC counter rates and the
+packet capture described below.
 
 ---
 
@@ -124,49 +136,55 @@ ceiling. It is not packet-level network instrumentation.
 
 ### Summary
 
-| Metric | `baseline_1k` | `2node_1k` | `baseline_long` | `2node_long` |
+| Metric | `baseline_1k` | `2node_1k` | `baseline_long` (archived) | `2node_long` (archived) |
 | --- | ---: | ---: | ---: | ---: |
 | World size | 1 | 2 | 1 | 2 |
 | Samples | 1000 | 1000 | 3288 | 3288 |
 | Updates | 250 | 125 | 822 | 411 |
-| Wall clock (s) | 3286.125 | 1668.567 | 8841.677 | 4475.444 |
-| Samples/sec | 0.304 | 0.599 | 0.372 | 0.735 |
-| Tokens/sec | 26.807 | 52.795 | 31.929 | 63.080 |
-| Compute/update (ms) | 9716.168 | 9581.403 | 9704.481 | 9534.843 |
-| Comm/update (ms) | 0 | 283.488 | 0 | 287.709 |
-| Comm share | 0% | 2.87% | 0% | 2.93% |
-| Final training loss | 1.023930 | 2.097480 | 0.451276 | 0.625020 |
-| Final validation loss | 0.606460 | 0.572788 | 0.567638 | 0.565360 |
-| Final validation PPL | 1.833927 | 1.773204 | 1.764096 | 1.760081 |
+| Wall clock (s) | 3252.685 | 1651.994 | 8841.677 | 4475.444 |
+| Samples/sec | 0.307 | 0.605 | 0.372 | 0.735 |
+| Tokens/sec | 27.083 | 53.325 | 31.929 | 63.080 |
+| Compute/update (ms) | 9617.368 | 9398.619 | 9704.481 | 9534.843 |
+| Comm/update (ms) | 0 | 370.259 | 0 | 287.709 |
+| Comm share | 0% | 3.79% | 0% | 2.93% |
+| Final training loss | 1.023930 | 2.097194 | 0.451276 | 0.625020 |
+| Final validation loss | 0.606460 | 0.572818 | 0.567638 | 0.565360 |
+| Final validation PPL | 1.833927 | 1.773258 | 1.764096 | 1.760081 |
 | Peak allocated VRAM (MiB) | 1631.491 | 1665.054 | 1631.491 | 1665.054 |
 
 ### Throughput and Speedup
 
 | Scale | Baseline wall (s) | DDP wall (s) | Speedup | Parallel efficiency |
 | --- | ---: | ---: | ---: | ---: |
-| 1k | 3286.125 | 1668.567 | 1.969x | 98.47% |
-| Long | 8841.677 | 4475.444 | 1.976x | 98.78% |
+| 1k (current demo) | 3252.685 | 1651.994 | 1.9689x | 98.45% |
+| Long (archived) | 8841.677 | 4475.444 | 1.976x | 98.78% |
 
-The long run confirms the 1k result. Speedup changed by only approximately
-0.6 percentage points between scales. No scaling curve is claimed because
-only one-node and two-node measurements exist.
+The archived long pair confirms the 1k result: speedup changed by only about
+0.4–0.7 percentage points between the 1k and long runs. No scaling curve is
+claimed because only one-node and two-node measurements exist.
 
 ### Communication
 
-| Metric | `2node_1k` | `2node_long` |
+| Metric | `2node_1k` (current) | `2node_long` (archived) |
 | --- | ---: | ---: |
-| Rank-0 mean comm/update | 283.488 ms | 287.709 ms |
-| Rank-0 steady-state mean | 283.348 ms | 287.674 ms |
-| Rank-0 steady-state median | 281.805 ms | 282.096 ms |
-| Rank-0 steady-state minimum | 280.324 ms | 280.033 ms |
-| Rank-0 steady-state maximum | 366.735 ms | 392.805 ms |
-| Rank-0 steady-state standard deviation | 10.367 ms | 18.213 ms |
-| Effective bandwidth estimate | 124.142 MB/s | 122.321 MB/s |
-| Theoretical-ceiling utilization | 99.314% | 97.857% |
+| Rank-0 mean comm/update | 370.259 ms | 287.709 ms |
+| Rank-0 steady-state mean | 369.740 ms | 287.674 ms |
+| Rank-0 steady-state median | 374.366 ms | 282.096 ms |
+| Rank-0 steady-state minimum | 294.057 ms | 280.033 ms |
+| Rank-0 steady-state maximum | 408.157 ms | 392.805 ms |
+| Rank-0 steady-state standard deviation | 16.913 ms | 18.213 ms |
+| Effective bandwidth estimate | 95.049 MB/s | 122.321 MB/s |
+| Theoretical-ceiling utilization | 76.039% | 97.857% |
 
-Communication is stable after initial warm-up. The rolling-average figures are
-in `logs/analysis/1k/comm_stability_2node_1k.png` and
-`logs/analysis/long/comm_stability_2node_long.png`.
+Rank 1's comm hook for `2node_1k` measured mean 286.056 ms per update
+(steady-state mean 285.931 ms, median 284.293 ms, min 282.479 ms, max
+341.656 ms, sd 5.941 ms). The rank-0 comm-hook time is larger than rank 1's
+because rank 0's hook spans the full all-reduce while rank 1's returns
+earlier; rank 0 on A remains the authoritative measurement point.
+
+Communication is stable after initial warm-up. The rolling-average figure is
+`logs/analysis/1k/comm_stability_2node_1k.png`. The archived long figure is
+`logs_prev_campaign/analysis/long/comm_stability_2node_long.png`.
 
 The all-reduce payload is the LoRA gradient payload. The measured trainable
 parameter count is 8,798,208 and the logged payload byte estimate is
@@ -180,12 +198,12 @@ or low samples correspond to startup, validation, or shutdown intervals.
 
 | Run | Rank | Mean GPU utilization | Peak nvidia-smi memory |
 | --- | ---: | ---: | ---: |
-| `baseline_1k` | 0 | 99.70% | 1946 MiB |
-| `2node_1k` | 0 | 99.57% | 2094 MiB |
-| `2node_1k` | 1 | 99.78% | 2094 MiB |
-| `baseline_long` | 0 | 99.83% | 1946 MiB |
-| `2node_long` | 0 | 99.76% | 2094 MiB |
-| `2node_long` | 1 | 99.84% | 2244 MiB |
+| `baseline_1k` | 0 | 99.94% | 1944 MiB |
+| `2node_1k` | 0 | 99.93% | 2092 MiB |
+| `2node_1k` | 1 | 99.88% | 2244 MiB |
+| `baseline_long` (archived) | 0 | 99.83% | 1946 MiB |
+| `2node_long` (archived) | 0 | 99.76% | 2094 MiB |
+| `2node_long` (archived) | 1 | 99.84% | 2244 MiB |
 
 Peak PyTorch allocated VRAM was 1631.491 MiB for baseline and 1665.054 MiB
 for DDP. The DDP process has slightly higher memory use because of
@@ -195,15 +213,94 @@ distributed buffers and communication state.
 
 | Run | Data ms/update | Other ms/update | Validation wall time |
 | --- | ---: | ---: | ---: |
-| `baseline_1k` | 6.443 | 10.621 | 852.816 s |
-| `2node_1k` | 57.760 | 12.380 | 426.688 s |
-| `baseline_long` | 5.692 | 8.447 | 852.972 s |
-| `2node_long` | 21.512 | 8.951 | 425.855 s |
+| `baseline_1k` | 4.272 | 5.195 | 845.976 s |
+| `2node_1k` | 54.650 | 5.341 | 423.386 s |
+| `baseline_long` (archived) | 5.692 | 8.447 | 852.972 s |
+| `2node_long` (archived) | 21.512 | 8.951 | 425.855 s |
 
 The 2-node data figure includes initial distributed startup/rendezvous effects,
 which makes its average larger than steady-state data rows. Validation takes
-approximately 85.3 seconds per single-GPU evaluation pass and approximately
-42.6 seconds per DDP rank-0 pass.
+approximately 84.6 seconds per single-GPU evaluation pass (10 passes) and
+approximately 42.3 seconds per DDP rank-0 pass (10 passes). Validation
+overhead was 26.0% of wall clock for `baseline_1k` and 25.6% for `2node_1k`.
+
+### System Metrics (1 Hz sampler)
+
+Raw per-rank counters are in `logs/system_<tag>_rank<N>.csv`; the generated
+narrative is `logs/analysis/1k/demo_report_1k.md`. GPU SM clock stayed at
+1785 MHz (peak = mean) on every rank.
+
+| Run / rank | GPU temp peak / mean (°C) | GPU power peak / mean (W) | CPU freq peak / mean (kHz) | CPU temp peak / mean (°C) | RAM peak (MiB) | Disk read / write (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline_1k` r0 | 63.7 / 61.6 | 30.6 / 28.7 | 3232237 / 1552270.7 | 96.0 / 85.2 | 5538.6 | 503.1 / 401.7 |
+| `2node_1k` r0 | 64.2 / 62.8 | 30.8 / 28.8 | 3140226 / 1640986.0 | 98.0 / 85.8 | 5987.1 | 1.5 / 214.2 |
+| `2node_1k` r1 | 52.0 / 49.2 | 28.3 / 26.0 | 3970822 / 1833545.7 | 94.0 / 68.7 | 3892.5 | 36.0 / 18.9 |
+
+NIC counters for `baseline_1k` rank 0 stayed zero because node B was
+disconnected during the baseline run (link down: `speed=Unknown!`,
+`duplex=Unknown! (255)`); the single-GPU run does not use the link. This is
+reported as a link-state fact, not a sampler failure. NIC evidence comes from
+`2node_1k`, where both link endpoints report `1000Mb/s`, `duplex=Full`,
+`mtu=1500`, driver `r8169` (A `eno1`, B `enp44s0`).
+
+### Networking Evidence
+
+`2node_1k` rank-0 NIC counters (whole interface, dominated by NCCL on this
+dedicated point-to-point link): rx 4609.3 MB, tx 5153.3 MB, total 9.76 GB
+(rx+tx). Average packet size rx 1448 B, tx 24170 B — the large tx average
+reflects TSO/GRO super-packets reported by the capturing host NIC; on the
+wire these are segmented to MTU-bounded frames (see capture below).
+
+- Of the 9.76 GB total, 0.74 GB in the first ~10 s is the tail of the DDP
+  init state broadcast of the frozen base model (~0.99 GB total, broadcast
+  asynchronously while the sampler starts) and 9.02 GB is training gradient
+  traffic.
+- Expected fp16 LoRA gradient payload over the run (trainable bytes × updates
+  × 2 directions): 8.80 GB — measured post-init bytes are 1.03× that
+  (framing/retransmits included).
+- NIC throughput is bursty: all-reduce happens once per optimizer update
+  (~13 s apart), so the 1 Hz whole-run mean is 47.3 Mbps, while the 164
+  one-second intervals with traffic average 398 Mbps (peak 536 Mbps) — the
+  same bursts the derived 95.049 MB/s describes during comm time.
+- `2node_1k` rank-1 NIC counters: rx 5380.4 MB, tx 4413.8 MB; average packet
+  size rx 1465 B, tx 20034 B.
+
+On the wire the training traffic is ordinary Ethernet/IP/TCP segments; packet
+sizes are bounded by the link MTU and TCP segmentation, not by gradient
+message boundaries. Logically, DDP flattens the fp16 LoRA gradients into
+buckets and all-reduces each bucket once per optimizer update over NCCL
+sockets; the base model stays frozen so only LoRA gradients traverse the link.
+
+Packet capture slice (60 s on A `eno1` during the 2-node smoke run;
+`logs/capture/capture_abhi-victus_20261221-061758.pcap` + `.summary.txt`,
+pcap 1.1 GB, preserved as smoke evidence):
+
+```text
+capture: logs/capture/capture_abhi-victus_20261221-061758.pcap
+host: abhi-victus  iface: eno1  requested_seconds: 60
+link: mtu=1500  speed_mbps=1000  observed_mss=1460
+total_packets: 45425
+pcap_bytes: 1097430899
+--- protocol tally (IP header lines) ---
+45425 TCP
+--- packet length histogram (IP total length, bytes) ---
+<=128: 27032
+129-512: 35
+513-1024: 8
+1025-1500: 368
+>1500: 17982
+total_ip_bytes: 1096068125
+on_wire_segments_est: 782397 (MSS 1460 -> <=1500 B IP packets)
+note: IP lengths >1500 are TSO/GRO super-packets from the capturing host NIC;
+note: on the wire they are segmented to MTU-bounded frames (see link line).
+--- top talker IPs ---
+  27055 192.168.50.2
+  18370 192.168.50.1
+```
+
+The pcap is dominated by the one-time DDP init broadcast of the frozen base
+model; that traffic is real on-wire behavior but not training gradient
+traffic.
 
 ### Held-Out Quality
 
@@ -213,22 +310,25 @@ configurations use different effective global batch sizes and update counts.
 | Run | Final validation loss | Final validation PPL |
 | --- | ---: | ---: |
 | `baseline_1k` | 0.606460 | 1.833927 |
-| `2node_1k` | 0.572788 | 1.773204 |
-| `baseline_long` | 0.567638 | 1.764096 |
-| `2node_long` | 0.565360 | 1.760081 |
+| `2node_1k` | 0.572818 | 1.773258 |
+| `baseline_long` (archived) | 0.567638 | 1.764096 |
+| `2node_long` (archived) | 0.565360 | 1.760081 |
 
-The long pair has nearly identical final held-out quality. The 2-node long run
-has slightly lower validation loss and perplexity than the single-node long
-run. This is an observed result, not a claim that DDP inherently improves
-quality.
+The 1k pair's final validation loss matches the archived 1k pair closely
+(baseline 0.606460 in both; 2-node 0.572818 vs 0.572788), confirming the
+rerun reproduced the same quality trajectory. The archived long pair has
+nearly identical final held-out quality between 1-node and 2-node runs. The
+2-node run has slightly lower validation loss and perplexity in both pairs;
+this is an observed result, not a claim that DDP inherently improves quality.
 
 Validation comparisons are aligned by `tokens_seen`, not raw step number. The
-generated tables are:
+generated table is:
 
 ```text
 logs/analysis/1k/validation_tokens_1k.md
-logs/analysis/long/validation_tokens_long.md
 ```
+
+The archived long table is `logs_prev_campaign/analysis/long/validation_tokens_long.md`.
 
 ### Historical Label-Semantics Note
 
@@ -243,16 +343,19 @@ loss are not numerically comparable to the new response-only losses near
 
 | Check | Result |
 | --- | --- |
-| Four required campaign tags completed | PASS |
+| Current demo 1k pair (`baseline_1k`, `2node_1k`) completed | PASS |
+| Archived long pair (`baseline_long`, `2node_long`) complete | PASS |
 | Same 1k sample budget within pair | PASS |
 | Same long sample budget within pair | PASS |
 | Fixed disjoint validation split | PASS |
 | Correct response-only masking | PASS |
 | Rank-disjoint DDP training data | PASS |
-| Rank-0/rank-1 long artifacts complete | PASS |
+| Rank-0/rank-1 1k artifacts complete (md5-verified after transfer) | PASS |
 | Config hash agreement across DDP ranks | PASS |
 | End-of-run CUDA timing behavior preserved | PASS |
 | GPU telemetry captured per required rank | PASS |
+| 1 Hz system sampler captured per rank (1k pair) | PASS |
+| Networking evidence captured (link facts, NIC counters, capture slice) | PASS |
 | Token-aligned comparison artifacts generated | PASS |
 | Static PNG analysis generated | PASS |
 | Final validation data available for all runs | PASS |
@@ -273,15 +376,22 @@ perplexity.
 3. The LoRA adapter has 8.8 million trainable parameters. Full-model training
    or a larger adapter would change communication behavior.
 4. Each scale has one run per configuration. Within-run timing variance is
-   available; run-to-run variance is not.
+   available; run-to-run variance is not. The 1k pair was re-run once for the
+   demo campaign; the two runs bracket each other closely.
 5. The baseline and DDP configurations have different effective global batch
    sizes. This is part of the fixed-sample-budget experiment and affects
    optimizer trajectories and training loss.
-6. Bandwidth is an effective payload estimate, not a packet capture or NIC
-   counter measurement.
-7. Validation batch size is 1 because larger validation batches OOMed the
+6. Bandwidth has three distinct measurements: derived effective payload
+   bandwidth from the comm hook (95.049 MB/s), whole-interface NIC counter
+   mean rate (47.3 Mbps, bursty), and a 60 s packet capture (100% TCP,
+   MTU-bounded on-wire segments, dominated by the one-time base-model init
+   broadcast). They answer different questions and are not conflated.
+7. The baseline NIC counters are zero because the link was down (node B
+   disconnected); the 2-node run is the networking evidence.
+8. Validation batch size is 1 because larger validation batches OOMed the
    4 GB card. Evaluation overhead is therefore substantial and explicitly
-   reported.
+   reported (26.0% / 25.6% of wall clock).
+9. The demo campaign ran bare-metal; Docker rebuild/verification was skipped.
 
 ---
 
@@ -300,6 +410,7 @@ logs/run_<tag>_rank<N>.csv
 logs/timing_<tag>_rank<N>.csv
 logs/validation_<tag>_rank0.csv
 logs/gpu_<tag>_rank<N>.csv
+logs/system_<tag>_rank<N>.csv
 logs/<tag>/config.json
 logs/<tag>/metadata*.json
 logs/<tag>/adapter/
@@ -309,14 +420,19 @@ Static analysis:
 
 ```text
 logs/analysis/1k/
-logs/analysis/long/
-logs/analysis/speedup_consistency.png
+logs/capture/*.summary.txt
 ```
 
-Regenerate all static figures after artifacts are present:
+Archived previous campaign (including long pair figures and CSVs):
+
+```text
+logs_prev_campaign/
+```
+
+Regenerate static figures after artifacts are present:
 
 ```bash
-uv run python -m src.analyze --scale all
+uv run python -m src.analyze --scale 1k
 ```
 
 The WebUI can serve generated figures and local exports. Rank-1 raw files are
@@ -327,17 +443,21 @@ two-machine launch design.
 
 ## Conclusion
 
-Across both measured scales, two GTX 1650 laptops completed the same fixed
-sample budget approximately **1.97× faster** than one laptop. Parallel
-efficiency was approximately **98.5–98.8%**, while communication consumed
-approximately **2.9%** of rank-0 step time. Effective communication bandwidth
-was approximately 122–124 MB/s against the theoretical 125 MB/s ceiling.
+For the measured 1k pair, two GTX 1650 laptops completed the same fixed
+sample budget **1.9689× faster** than one laptop. Parallel efficiency was
+**98.45%**, while communication consumed **3.79%** of rank-0 step time
+(370.259 ms per update; rank-1 mean 286.056 ms). Effective communication
+bandwidth was 95.049 MB/s against the theoretical 125 MB/s ceiling; measured
+whole-interface NIC traffic was 9.76 GB total, with post-init bytes 1.03× the
+expected fp16 LoRA gradient payload, and the packet capture confirmed plain
+TCP over Ethernet/IP with MTU-bounded on-wire segments. The archived long
+pair (1.976× speedup, 2.93% comm share) is consistent with the 1k result.
 
-Held-out validation quality was similar across the long pair:
+Held-out validation quality for the current 1k pair:
 
 ```text
-baseline_long: 0.567638 loss, 1.764096 perplexity
-2node_long:    0.565360 loss, 1.760081 perplexity
+baseline_1k: 0.606460 loss, 1.833927 perplexity
+2node_1k:    0.572818 loss, 1.773258 perplexity
 ```
 
 The defensible conclusion is narrow: for this base 0.5B model, fp16 LoRA

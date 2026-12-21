@@ -62,9 +62,10 @@ guaranteed speedup (no Tensor Cores on GTX 1650; FP16 ≈ FP32 rate).
 - `academic_summary.csv` is source for new analysis. Historical `summary.csv`
   is excluded. Interrupted runs leave partial artifacts and `.training_active`;
   next run refuses until partial state is inspected.
-- Run order: baseline_1k acceptance first, 2node_1k acceptance second, derive
-  long subset from measured baseline_1k end-to-end rate, then baseline_long and
-  2node_long with identical sample count. No fifth calibration run.
+- Run order (historical campaign): baseline_1k acceptance first, 2node_1k
+  acceptance second, derive long subset from measured baseline_1k end-to-end
+  rate, then baseline_long and 2node_long with identical sample count. No fifth
+  calibration run. Demo campaign (2026-12-21) re-ran only the 1k pair.
 - Academic pair comparisons align validation/training curves by `tokens_seen`,
   never raw optimizer step: baseline_1k has 250 updates while 2node_1k has
   125 updates for same sample budget.
@@ -74,17 +75,27 @@ guaranteed speedup (no Tensor Cores on GTX 1650; FP16 ≈ FP32 rate).
 - Resolved DDP configs live in `configs/resolved/`, are host-mounted into
   containers, and must be hash-checked on both ranks. `scripts/prepare_2node.sh`
   selects a completed baseline and prints the required scp/launch commands.
-- Academic campaign complete:
-  - `baseline_1k`: 1000 samples, 3286.125s, 26.807 tok/s, final val loss
+- Demo metrics campaign (2026-12-21) complete — bare-metal 1k pair only, long
+  runs dropped (scope change); Docker rebuild skipped per user. One-terminal
+  entrypoint `scripts/run_demo.sh`; 1 Hz `SystemSampler` → `system_<tag>_rank<N>.csv`;
+  networking evidence in `logs/analysis/1k/demo_report_1k.md` + `logs/capture/`.
+  Both ranks write/clear `output_dir/.training_active`.
+  - `baseline_1k`: 1000 samples, 3252.685s, 27.083 tok/s, final val loss
     0.606460, final val PPL 1.833927.
-  - `2node_1k`: 1000 samples, 1668.567s, 52.795 tok/s, comm=283.488ms/update
-    (2.87%), final val loss 0.572788, final val PPL 1.773204. Speedup=1.969x.
-  - `baseline_long`: 3288 samples, 8841.677s, 31.929 tok/s, final val loss
-    0.567638, final val PPL 1.764096.
-  - `2node_long`: 3288 samples, 4475.444s, 63.080 tok/s, comm=287.709ms/update
-    (2.93%), final val loss 0.565360, final val PPL 1.760081. Speedup=1.976x.
-  - Academic conclusions use only these four tags. Static figures live under
-    `logs/analysis/`; final measured report is `report.md`.
+  - `2node_1k`: 1000 samples, 1651.994s, 53.325 tok/s, comm=370.259ms/update
+    (3.79%), final val loss 0.572818, final val PPL 1.773258. Speedup=1.9689x,
+    parallel efficiency 98.45%.
+  - NIC (rank0): mean 47.3 Mbps whole-run, bursty (164 active 1-s intervals avg
+    398 Mbps, peak 536 Mbps); derived 95.049 MB/s; post-init bytes 9.02 GB vs
+    8.80 GB expected LoRA payload (1.03x). Baseline NIC zero = link down (B
+    disconnected during single-GPU run).
+  - Archived previous campaign (incl. long pair) lives in `logs_prev_campaign/`
+    (untracked, untouched): `baseline_long` 3288 samples, 8841.677s, 31.929
+    tok/s, val loss 0.567638, PPL 1.764096; `2node_long` 3288 samples,
+    4475.444s, 63.080 tok/s, comm=287.709ms/update (2.93%), val loss 0.565360,
+    PPL 1.760081, speedup 1.976x.
+  - Academic conclusions use only the four tags. Static figures live under
+    `logs/analysis/1k/`; final measured report is `report.md`.
 
 ## Already done (user) — do NOT duplicate
 - Ubuntu 26.04 + NVIDIA driver installed+verified on both (nvidia-smi).

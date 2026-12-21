@@ -498,6 +498,18 @@ def _peak_mean(data: list[dict], key: str):
     return max(vals), sum(vals) / len(vals)
 
 
+def _counter_total(data: list[dict], key: str):
+    """Total delta of a cumulative counter across the sampler window."""
+    vals = [v for v in (_num(r, key) for r in data) if v is not None]
+    if len(vals) < 2:
+        return None
+    return vals[-1] - vals[0]
+
+
+def _fmt_mb(value) -> str:
+    return "n/a" if value is None else f"{value / 1e6:.1f} MB"
+
+
 def _fmt_pair(peak, mean, fmt="{:.1f}"):
     if peak is None:
         return "n/a"
@@ -515,6 +527,50 @@ def _measured_nic_mbps(tag: str):
                 for r in data]
     rates = [v for v in derive_rate(combined, "nic_total_bytes") if v is not None]
     return (sum(rates) / len(rates)) * 8 / 1e6 if rates else None
+
+
+def _nic_profile(tag: str, row: dict):
+    """Measured NIC traffic profile for the report (None-safe)."""
+    data = rows(Path("logs") / f"system_{tag}_rank0.csv")
+    if not data:
+        return None
+    rates = []
+    for i in range(1, len(data)):
+        rx0, rx1 = _num(data[i - 1], "nic_rx_bytes"), _num(data[i], "nic_rx_bytes")
+        tx0, tx1 = _num(data[i - 1], "nic_tx_bytes"), _num(data[i], "nic_tx_bytes")
+        t0, t1 = _num(data[i - 1], "elapsed_s"), _num(data[i], "elapsed_s")
+        if None in (rx0, rx1, tx0, tx1, t0, t1):
+            continue
+        dt = t1 - t0
+        if dt <= 0:
+            continue
+        dbytes = (rx1 - rx0) + (tx1 - tx0)
+        if dbytes < 0:
+            continue
+        rates.append((t1, dbytes * 8 / dt / 1e6, dbytes))
+    total = _counter_total(data, "nic_rx_bytes"), _counter_total(data, "nic_tx_bytes")
+    if total[0] is None or total[1] is None or not rates:
+        return None
+    # DDP init state broadcast happens in the first ~10 s (the sampler
+    # starts right before the first all-reduce); split it from training.
+    init_cut = 10.0
+    init_bytes = sum(r[2] for r in rates if r[0] <= init_cut)
+    post = [r for r in rates if r[0] > init_cut]
+    active = [r for r in post if r[1] > 50.0]
+    trainable = f(row, "trainable_param_bytes")
+    updates = f(row, "total_updates")
+    expected_grad = 2 * trainable * updates  # both directions, payload only
+    return {
+        "total_bytes": total[0] + total[1],
+        "init_bytes": init_bytes,
+        "post_bytes": sum(r[2] for r in post),
+        "mean_mbps": sum(r[1] for r in rates) / len(rates),
+        "peak_mbps": max(r[1] for r in rates),
+        "active_seconds": len(active),
+        "active_mean_mbps": (sum(r[1] for r in active) / len(active)) if active else None,
+        "active_peak_mbps": max((r[1] for r in active), default=None),
+        "expected_grad_bytes": expected_grad,
+    }
 
 
 def write_demo_report(scale: str, tags: tuple[str, str], out: Path,
@@ -563,22 +619,52 @@ def write_demo_report(scale: str, tags: tuple[str, str], out: Path,
             data = rows(Path("logs") / f"system_{tag}_rank{rank}.csv")
             if not data:
                 continue
-            gpu_clk, _ = _peak_mean(data, "gpu_clock_sm_mhz")
-            gpu_tmp, _ = _peak_mean(data, "gpu_temp_c")
-            gpu_pow, _ = _peak_mean(data, "gpu_power_w")
-            cpu_tmp, _ = _peak_mean(data, "cpu_temp_c")
-            cpu_freq, _ = _peak_mean(data, "cpu_freq_avg_khz")
+            gpu_clk_peak, gpu_clk_mean = _peak_mean(data, "gpu_clock_sm_mhz")
+            gpu_tmp_peak, gpu_tmp_mean = _peak_mean(data, "gpu_temp_c")
+            gpu_pow_peak, gpu_pow_mean = _peak_mean(data, "gpu_power_w")
+            cpu_tmp_peak, cpu_tmp_mean = _peak_mean(data, "cpu_temp_c")
+            cpu_freq_peak, cpu_freq_mean = _peak_mean(data, "cpu_freq_avg_khz")
             used = [(_num(r, "mem_total_kib") - _num(r, "mem_available_kib")) / 1024.0
                     for r in data
                     if None not in (_num(r, "mem_total_kib"), _num(r, "mem_available_kib"))]
-            lines.append(
-                f"- `{tag}` rank {rank}: GPU SM clock peak {_fmt_pair(gpu_clk, gpu_clk)}, "
-                f"GPU temp peak {_fmt_pair(gpu_tmp, gpu_tmp)}, "
-                f"GPU power peak {_fmt_pair(gpu_pow, gpu_pow)} W, "
-                f"CPU freq peak {_fmt_pair(cpu_freq, cpu_freq)} kHz, "
-                f"CPU temp peak {_fmt_pair(cpu_tmp, cpu_tmp)}, "
-                f"RAM used peak {max(used):.1f} MiB" if used else
-                f"- `{tag}` rank {rank}: GPU temp peak {_fmt_pair(gpu_tmp, gpu_tmp)}")
+            if used:
+                lines.append(
+                    f"- `{tag}` rank {rank}: GPU SM clock peak {_fmt_pair(gpu_clk_peak, gpu_clk_mean)}, "
+                    f"GPU temp peak {_fmt_pair(gpu_tmp_peak, gpu_tmp_mean)}, "
+                    f"GPU power peak {_fmt_pair(gpu_pow_peak, gpu_pow_mean)} W, "
+                    f"CPU freq peak {_fmt_pair(cpu_freq_peak, cpu_freq_mean)} kHz, "
+                    f"CPU temp peak {_fmt_pair(cpu_tmp_peak, cpu_tmp_mean)}, "
+                    f"RAM used peak {max(used):.1f} MiB")
+            else:
+                lines.append(
+                    f"- `{tag}` rank {rank}: GPU temp peak {_fmt_pair(gpu_tmp_peak, gpu_tmp_mean)}")
+            disk_r = _counter_total(data, "disk_read_bytes")
+            disk_w = _counter_total(data, "disk_write_bytes")
+            nic_rx = _counter_total(data, "nic_rx_bytes")
+            nic_tx = _counter_total(data, "nic_tx_bytes")
+            pkt_rx = _counter_total(data, "nic_rx_packets")
+            pkt_tx = _counter_total(data, "nic_tx_packets")
+            if disk_r is not None or disk_w is not None:
+                lines.append(
+                    f"  - disk totals: read {_fmt_mb(disk_r)}, write {_fmt_mb(disk_w)}")
+            if nic_rx is not None and nic_tx is not None:
+                def _avg_pkt(byte_total, pkt_total):
+                    if byte_total is None or not pkt_total:
+                        return "n/a"
+                    return f"{byte_total / pkt_total:.0f} B"
+                lines.append(
+                    f"  - NIC totals: rx {_fmt_mb(nic_rx)}, tx {_fmt_mb(nic_tx)}; "
+                    f"avg packet rx {_avg_pkt(nic_rx, pkt_rx)}, tx {_avg_pkt(nic_tx, pkt_tx)}")
+                if nic_rx + nic_tx == 0:
+                    lines.append(
+                        "  - NIC counters stayed zero: interface was down during this run "
+                        "(single-node baseline does not use the link)")
+            errs = {k: _counter_total(data, k) for k in
+                    ("nic_rx_errors", "nic_tx_errors", "nic_rx_drops", "nic_tx_drops")}
+            if any(v for v in errs.values()):
+                lines.append(
+                    "  - NIC errors/drops delta: " +
+                    ", ".join(f"{k}={v}" for k, v in errs.items()))
     lines += ["", "## Networking — protocol, packet sizes and format", "",
               "On the wire the training traffic is ordinary Ethernet/IP/TCP "
               "segments between the two laptops over the direct link; packet "
@@ -614,6 +700,31 @@ def write_demo_report(scale: str, tags: tuple[str, str], out: Path,
             f"derived effective bandwidth: {derived} MB/s "
             f"(derived from LoRA bytes / comm-hook time; measured is from "
             f"NIC counters — compare, do not conflate).")
+        prof = _nic_profile(tag, selected[tag])
+        if prof is not None:
+            ratio = (prof["post_bytes"] / prof["expected_grad_bytes"]
+                     if prof["expected_grad_bytes"] else None)
+            lines.append(
+                f"- `{tag}` measured traffic detail (rank 0, whole interface): "
+                f"total {prof['total_bytes'] / 1e9:.2f} GB "
+                f"(rx+tx); of which {prof['init_bytes'] / 1e9:.2f} GB in the first "
+                f"~10 s is the tail of the DDP init state broadcast of the frozen "
+                f"base model (~0.99 GB total, broadcast asynchronously while the "
+                f"sampler starts) and {prof['post_bytes'] / 1e9:.2f} GB is training "
+                f"gradient traffic. Expected fp16 LoRA gradient payload over the "
+                f"run (trainable bytes × updates × 2 directions): "
+                f"{prof['expected_grad_bytes'] / 1e9:.2f} GB"
+                + (f" — measured post-init bytes are {ratio:.2f}× that "
+                   f"(framing/retransmits included)." if ratio else "."))
+            if prof["active_seconds"]:
+                lines.append(
+                    f"- `{tag}` NIC rate is bursty: all-reduce happens once per "
+                    f"optimizer update (~13 s apart), so the 1 Hz average over the "
+                    f"whole run is {prof['mean_mbps']:.1f} Mbps, while the "
+                    f"{prof['active_seconds']} one-second intervals with traffic "
+                    f"average {prof['active_mean_mbps']:.0f} Mbps "
+                    f"(peak {prof['active_peak_mbps']:.0f} Mbps) — the same "
+                    f"bursts the derived {derived} MB/s describes during comm time.")
     lines += ["", "Packet-size evidence is in each run's `network_<tag>.png` "
               "(mean bytes/packet and Mbps vs the 1 Gbps line) and in the "
               "capture summary below.", "", "## Packet capture (short slice)", ""]

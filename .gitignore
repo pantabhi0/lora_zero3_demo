@@ -25,6 +25,9 @@ hetero-demo.tar
 # --- Session transcripts (may embed .env values) ---
 conversations/
 
+# --- Graphify local AST graph (guide only; rebuild locally, never commit) ---
+graphify-out/
+
 # --- OS / editor ---
 .DS_Store
 Thumbs.db

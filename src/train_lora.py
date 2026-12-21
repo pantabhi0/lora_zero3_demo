@@ -50,6 +50,7 @@ from src.metrics import (
     comm_pct,
     curve_matches,
     extrapolated_epoch_s,
+    load_env_file,
     load_losses,
     loss_criterion_met,
     make_timing_hook,
@@ -266,6 +267,10 @@ def log_rank(msg: str, rank: int) -> None:
 
 
 def train(args: argparse.Namespace, cfg: dict) -> None:
+    # Fill unset env from repo .env in single-GPU mode too, so the system
+    # sampler and link facts see NCCL_SOCKET_IFNAME (require_dist_env does
+    # this for distributed runs). Single-GPU still ignores rank/world vars.
+    load_env_file()
     tcfg = cfg["training"]
     dcfg = cfg["dataset"]
     lcfg = cfg["logging"]
@@ -340,7 +345,7 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
     output_dir = lcfg.get("output_dir", "logs")
     Path(output_dir).mkdir(parents=True, exist_ok=True)
     active_marker = Path(output_dir) / ".training_active"
-    if rank == 0 and not args.validate_timings:
+    if not args.validate_timings:
         if active_marker.exists():
             raise SystemExit(
                 f"incomplete training marker exists at {active_marker}; "
@@ -594,7 +599,7 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
 
     if args.distributed:
         dist.destroy_process_group()
-    if rank == 0:
+    if not args.validate_timings:
         active_marker.unlink(missing_ok=True)
 
 

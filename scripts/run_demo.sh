@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# HeteroTrain demo launcher (bare-metal). One entrypoint for the campaign:
-#   check | sync | hello | single-1k | single-long | pair-1k | pair-long
-#   capture [secs] | backup-logs | analyze [1k|long|all]
+# HeteroTrain demo launcher (bare-metal). One entrypoint for the 1k campaign:
+#   check | sync | hello | single-1k | pair-1k
+#   capture [secs] | backup-logs | analyze [1k|all]
 # Detailed behavior: docs/superpowers/specs/2026-12-15-demo-metrics-design.md §4.
 # Long-running subcommands print the exact command and ask for confirmation
 # (set DEMO_ASSUME_YES=1 to skip — smoke tests only).
@@ -11,7 +11,7 @@ B_HOST="${B_HOST:-james@192.168.50.2}"
 B_DIR="${B_DIR:-/home/james/lora_zero3_demo}"
 
 usage() {
-    sed -n '2,9p' "$0" | sed 's/^# //;s/^#//'
+    sed -n '2,7p' "$0" | sed 's/^# //;s/^#//'
 }
 
 confirm() {
@@ -106,7 +106,7 @@ cmd_sync() {
     local excludes=(
         --exclude logs/ --exclude logs_prev_campaign/ --exclude logs_smoke/
         --exclude hf_cache/ --exclude .venv/ --exclude __pycache__/
-        --exclude .git/ --exclude .superpowers/
+        --exclude .git/ --exclude .superpowers/ --exclude .env
     )
     if command -v rsync >/dev/null 2>&1; then
         echo "sync plan: rsync -az --delete-excluded(src only paths) . $B_HOST:$B_DIR/ (excludes: ${excludes[*]})"
@@ -141,7 +141,6 @@ cmd_single() {
     local scale="$1" cfg=""
     case "$scale" in
         1k) cfg="configs/lora_config.yaml" ;;
-        long) cfg="configs/resolved/baseline_long.yaml" ;;
         *) echo "unknown scale: $scale" >&2; exit 2 ;;
     esac
     guard_no_active
@@ -152,14 +151,15 @@ cmd_single() {
 
 cmd_pair() {
     local scale="$1" cfg="" tag=""
+    shift || true
+    local extra="$*"
     case "$scale" in
-        1k) cfg="configs/resolved/2node_1k.yaml"; tag="2node_1k" ;;
-        long) cfg="configs/resolved/2node_long.yaml"; tag="2node_long" ;;
+        1k) cfg="${DEMO_CONFIG:-configs/resolved/2node_1k.yaml}"; tag="2node_1k" ;;
         *) echo "unknown scale: $scale" >&2; exit 2 ;;
     esac
     guard_no_active
-    local b_cmd="cd $B_DIR && uv run python -m src.train_lora --config $cfg --distributed"
-    local a_cmd="uv run python -m src.train_lora --config $cfg --distributed"
+    local b_cmd="cd $B_DIR && uv run python -m src.train_lora --config $cfg --distributed $extra"
+    local a_cmd="uv run python -m src.train_lora --config $cfg --distributed $extra"
 
     if ! timeout 10 ssh -o BatchMode=yes -o ConnectTimeout=5 "$B_HOST" true 2>/dev/null; then
         echo "passwordless ssh unavailable — manual two-terminal mode:"
@@ -176,39 +176,41 @@ cmd_pair() {
 
     local b_log_rel="logs/demo_${tag}_rank1.log"
     local b_pid
-    b_pid="$(ssh "$B_HOST" "mkdir -p $B_DIR/logs && cd $B_DIR && nohup uv run python -m src.train_lora --config $cfg --distributed >> $b_log_rel 2>&1 & echo \$!")"
+    # setsid: detached session/process group (pgid == pid) so the ssh channel
+    # closes immediately and kill -- -pid takes out uv + python together.
+    b_pid="$(ssh "$B_HOST" "mkdir -p $B_DIR/logs && cd $B_DIR && (PATH=\$HOME/.local/bin:\$PATH setsid uv run python -m src.train_lora --config $cfg --distributed $extra > $b_log_rel 2>&1 < /dev/null & echo \$!)")"
     echo "B pid: $b_pid (log: $B_HOST:$b_log_rel)"
 
     kill_b() {
-        echo "stopping B pid $b_pid ..."
-        ssh "$B_HOST" "kill $b_pid 2>/dev/null || true" || true
+        echo "stopping B process group $b_pid ..."
+        ssh "$B_HOST" "kill -- -$b_pid 2>/dev/null || kill $b_pid 2>/dev/null || true" || true
     }
     trap kill_b EXIT INT TERM
 
-    # B prints its config hash, then blocks in all_gather until A joins.
-    # Poll for the HASH line only (first-step lines cannot appear pre-join).
-    local waited=0 ready=""
-    while [ "$waited" -lt 90 ]; do
-        if ssh "$B_HOST" "grep -m1 'resolved config sha256' $B_DIR/$b_log_rel" 2>/dev/null | grep -q sha256; then
-            ready=1
-            break
-        fi
-        sleep 3
-        waited=$((waited + 3))
-    done
-    if [ -z "$ready" ]; then
-        echo "B did not reach config-hash line within 90s. B log tail:" >&2
+    # Rank 1 blocks in dist.init_process_group until rank 0 joins and prints
+    # its config hash only AFTER that, so the B log is empty pre-join. Wait
+    # briefly and confirm B is still alive (catches immediate failures:
+    # bad config, missing env, import errors) before starting A.
+    sleep 6
+    if ! ssh "$B_HOST" "kill -0 $b_pid 2>/dev/null"; then
+        echo "B exited before A joined. B log tail:" >&2
         ssh "$B_HOST" "tail -30 $B_DIR/$b_log_rel" >&2 || true
         kill_b
         trap - EXIT INT TERM
         exit 1
     fi
-    echo "B ready (config hash printed). Starting A (rank 0) in foreground..."
+    echo "B alive (waiting at init_process_group). Starting A (rank 0) in foreground..."
     local rc=0
-    uv run python -m src.train_lora --config "$cfg" --distributed || rc=$?
+    uv run python -m src.train_lora --config "$cfg" --distributed $extra || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "A exited rc=$rc (abnormal) — stopping B." >&2
+        kill_b
+        echo "If B left .training_active under its output dir, inspect it and clear deliberately (never paper over)." >&2
+    else
+        echo "A exited rc=0; B should finish on its own (same update count)."
+        echo "B log: ssh $B_HOST 'tail -f $B_DIR/$b_log_rel'"
+    fi
     trap - EXIT INT TERM
-    echo "A exited rc=$rc; B should finish on its own (same update count)."
-    echo "B log: ssh $B_HOST 'tail -f $B_DIR/$b_log_rel'"
     exit "$rc"
 }
 
@@ -220,8 +222,20 @@ cmd_backup_logs() {
     fi
     echo "backup plan: mv logs logs_prev_campaign && mkdir logs"
     confirm "move current logs/ aside (campaign lifecycle 1b)"
+    # The packet-capture slice is smoke-run evidence, not a campaign artifact;
+    # keep it under the fresh logs/capture so analyze.py's demo_report cites it.
+    local cap_tmp=""
+    if [ -d logs/capture ]; then
+        cap_tmp="$(mktemp -d)"
+        mv logs/capture "$cap_tmp/capture"
+    fi
     mv logs logs_prev_campaign
     mkdir logs
+    if [ -n "$cap_tmp" ]; then
+        mv "$cap_tmp/capture" logs/capture
+        rmdir "$cap_tmp"
+        echo "preserved logs/capture (smoke evidence) in the fresh logs/."
+    fi
     echo "done. Next: run_demo.sh sync, then the smokes/campaign."
 }
 
@@ -233,7 +247,7 @@ cmd_capture() {
 }
 
 cmd_analyze() {
-    local scale="${1:-all}"
+    local scale="${1:-1k}"
     exec uv run python -m src.analyze --scale "$scale"
 }
 
@@ -244,12 +258,10 @@ main() {
         sync) cmd_sync ;;
         hello) cmd_hello ;;
         single-1k) cmd_single 1k ;;
-        single-long) cmd_single long ;;
-        pair-1k) cmd_pair 1k ;;
-        pair-long) cmd_pair long ;;
+        pair-1k) shift; cmd_pair 1k "$@" ;;
         capture) shift; cmd_capture "${1:-60}" ;;
         backup-logs) cmd_backup_logs ;;
-        analyze) shift; cmd_analyze "${1:-all}" ;;
+        analyze) shift; cmd_analyze "${1:-1k}" ;;
         *) usage >&2; exit 2 ;;
     esac
 }

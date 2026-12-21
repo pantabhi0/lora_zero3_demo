@@ -11,19 +11,22 @@ successfully; this is a speed/overhead comparison, not a feasibility
 both machines. Wrap the demo in a simple web GUI (stdlib-only), with a TUI
 kept as a plain-terminal fallback.
 
-**Status: COMPLETE.** All phases −1→6 passed. Measured result: **1.96× faster
-with 2 nodes**, communication = **3.9% of step time**. Full details in the
+**Status: COMPLETE.** All phases −1→6 passed. Demo campaign (bare-metal 1k
+pair) measured **1.9689× faster with 2 nodes**, communication = **3.79% of
+step time**; archived long pair measured 1.976× / 2.93%. Full details in the
 per-phase status notes below and in `README.md` / `documentation.md`.
 
 ---
 
 ## Status and measured results (as-built)
 
-Academic campaign is complete. Use only these four tags for final conclusions:
-`baseline_1k`, `2node_1k`, `baseline_long`, and `2node_long`. Historical
-`baseline` and `default` artifacts are retained only for reference. Academic
-loss uses correct response-only `-100` masking and held-out validation; curves
-are aligned by `tokens_seen`, never raw optimizer step.
+Demo metrics campaign (2026-12-21) is complete: bare-metal 1k pair only, with
+the long pair and previous 1k pair archived under `logs_prev_campaign/`.
+Conclusions use only these four academic tags: `baseline_1k`, `2node_1k`,
+`baseline_long`, and `2node_long`. Historical `baseline` and `default`
+artifacts are retained only for reference. Academic loss uses correct
+response-only `-100` masking and held-out validation; curves are aligned by
+`tokens_seen`, never raw optimizer step.
 
 | Phase | Result |
 | --- | --- |
@@ -31,8 +34,8 @@ are aligned by `tokens_seen`, never raw optimizer step.
 | 0 Network | PASS — A `192.168.50.1/24` (`eno1`), B `192.168.50.2/24` (`enp44s0`); gigabit forced with `ethtool` (link partner originally advertised 10/100 — bad cable); ping ≈0.58 ms |
 | 1 Bare-metal hello | PASS — `all_reduce ok: tensor[0]=3.0` both ranks, clean exit |
 | 2 Dockerized hello | PASS — same `3.0` inside containers (`--network host`, `--env-file .env`) |
-| 3/4 Academic 1k pair | PASS — `baseline_1k` 3286.125 s, `2node_1k` 1668.567 s, speedup 1.969x; final validation loss 0.606460/0.572788 |
-| 3/4 Academic long pair | PASS — `baseline_long` 8841.677 s, `2node_long` 4475.444 s, speedup 1.976x; final validation loss 0.567638/0.565360 |
+| 3/4 Academic 1k pair | PASS — demo campaign: `baseline_1k` 3252.685 s, `2node_1k` 1651.994 s, speedup 1.9689x, comm 3.79%; final validation loss 0.606460/0.572818 (archived previous 1k pair: 3286.125 s / 1668.567 s, 1.969x, 0.606460/0.572788) |
+| 3/4 Academic long pair | PASS (archived) — `baseline_long` 8841.677 s, `2node_long` 4475.444 s, speedup 1.976x, comm 2.93%; final validation loss 0.567638/0.565360 |
 | 5 Metrics | PASS — torch.profiler cross-check: hook 3784.9 ms vs profiler NCCL kernels 3777.3 ms over same window (**0.2% agreement**) → hook methodology trusted |
 | 6 Web GUI | PASS — legacy viewer, academic pair dashboard, PNG serving, Academic Summary, ZIP export, A-only inference tab; `src/tui.py` fallback |
 
@@ -133,7 +136,7 @@ the agent's work:
   accumulated and synchronized ONCE at end of run — never per-step (per-step
   syncs would distort the wall-clock being measured).
 - **Freeze base params** (`requires_grad=False`) so DDP all-reduces only the
-  LoRA adapter grads (~3 MB) — the whole reason comm is 3.9%, not 50%.
+  LoRA adapter grads (~3 MB) — the whole reason comm is ~3.8%, not 50%.
 - Build and validate in the phase order below. Do not start the web GUI
   (Phase 6) until Phases 0–4 pass. A working demo with plain log output is
   an acceptable final fallback if time runs out.
@@ -366,17 +369,19 @@ rejects non-campaign tags.
 
 1. **Training time comparison.** Report total wall-clock time for the same
    sample budget: single-GPU (Phase 3) vs. 2-node DDP (Phase 4). This is
-   the core comparison the demo exists to produce. *(As-built: 2410.95 s
-   vs 1230.38 s → 1.96×.)*
+   the core comparison the demo exists to produce. *(As-built, demo 1k pair:
+   3252.685 s vs 1651.994 s → 1.9689×; archived long pair: 8841.677 s vs
+   4475.444 s → 1.976×.)*
 2. **Communication overhead.** From Phase 4's per-step compute time vs.
    comm time, report the ratio and the % of step time spent on the
-   all-reduce. *(As-built: 381.3 ms on a 9396 ms compute step = 3.9%.)
-   Compute is reported de-overlapped: `compute_clean = compute − comm`
-   per step.*
+   all-reduce. *(As-built, demo 1k: 370.259 ms on a 9398.619 ms compute step
+   = 3.79%; archived long: 287.709 ms = 2.93%.)* Compute is reported
+   de-overlapped: `compute_clean = compute − comm` per step.*
 3. **Absolute practicality.** Log actual tokens/sec for both runs, and
    extrapolate to a full-epoch time estimate for each (e.g. "at this rate,
-   one epoch would take ~X minutes"). *(As-built: 106.2 vs 208.1 tok/s;
-   `extrapolated_epoch_s` in academic_summary.csv.)*
+   one epoch would take ~X minutes"). *(As-built, demo 1k: 27.083 vs 53.325
+   tok/s; archived long: 31.929 vs 63.080 tok/s; `extrapolated_epoch_s` in
+   academic_summary.csv.)*
 4. **Batch size / sequence length capability (build now, run later if time
    allows).** Since these are already config-driven per Phase 3, no extra
    code is needed — this is just "manually change the config value and
@@ -495,7 +500,8 @@ Cut in this order, stopping as soon as you're back on schedule:
    scientific claim doesn't depend on Docker, only the "consistent
    deployment" nicety does; `uv` alone still gives you dependency
    consistency without Docker if needed). *(As-built: Docker used and
-   validated, Phases 2–4.)*
+   validated, Phases 2–4; the 2026-12-21 demo metrics campaign ran bare-metal
+   and skipped the Docker rebuild.)*
 4. Do not cut Phase 3's baseline run or Phase 4's 2-node run — that
    comparison is the actual demo. *(Both done.)*
 5. Do not cut Phase 5 metrics 1–3 (training time comparison, communication
