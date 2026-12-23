@@ -55,11 +55,22 @@ def require_complete(scale: str) -> tuple[str, str]:
 
 
 def last_window_mean(losses: list[float], frac: float = 0.10):
-    """Mean of the final `frac` of losses (None when empty)."""
-    if not losses:
+    """Mean of the final `frac` of finite losses (None when none)."""
+    finite = [x for x in losses if math.isfinite(x)]
+    if not finite:
         return None
-    window = max(1, int(round(len(losses) * frac)))
-    return sum(losses[-window:]) / window
+    window = max(1, int(round(len(finite) * frac)))
+    return sum(finite[-window:]) / window
+
+
+def rolling_mean(losses: list[float], window: int) -> list[float]:
+    """Trailing mean over finite values in each window (nan when none)."""
+    out: list[float] = []
+    for i in range(len(losses)):
+        chunk = [x for x in losses[max(0, i - window + 1):i + 1]
+                 if math.isfinite(x)]
+        out.append(sum(chunk) / len(chunk) if chunk else math.nan)
+    return out
 
 
 def f(row: dict, key: str, default: float = 0.0) -> float:
@@ -134,9 +145,7 @@ def plot_loss(scale: str, tags: tuple[str, str], out: Path) -> None:
         tokens = [f(r, "tokens_seen") for r in train]
         ax.plot(tokens, losses, label=f"{label} train")
         window = max(1, int(round(len(losses) * 0.10))) if losses else 1
-        rolling = [sum(losses[max(0, i - window + 1):i + 1]) /
-                   len(losses[max(0, i - window + 1):i + 1])
-                   for i in range(len(losses))]
+        rolling = rolling_mean(losses, window)
         ax.plot(tokens, rolling, "--", label=f"{label} train ({window}-step mean)")
         ax.plot([f(r, "tokens_seen") for r in validation],
                 [f(r, "val_loss") for r in validation], "o--", label=f"{label} validation")

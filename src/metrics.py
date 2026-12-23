@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import re
 import socket
@@ -541,13 +542,15 @@ def loss_criterion_met(
     losses: Sequence[float], threshold: float = 0.10, window_fraction: float = 0.10
 ) -> tuple:
     """P3 acceptance: mean(last window_fraction of updates) >= threshold below
-    mean(first window_fraction). Window scales with update count."""
-    n = len(losses)
+    mean(first window_fraction). Window scales with update count. Non-finite
+    losses (fp16 overflow skipped by GradScaler) are excluded."""
+    finite = [x for x in losses if math.isfinite(x)]
+    n = len(finite)
     if n < 2:
         return False, 0.0, 0.0, 0
     window = max(1, int(round(n * window_fraction)))
-    first_mean = sum(losses[:window]) / window
-    last_mean = sum(losses[n - window :]) / window
+    first_mean = sum(finite[:window]) / window
+    last_mean = sum(finite[n - window :]) / window
     met = first_mean > 0 and (first_mean - last_mean) / first_mean >= threshold
     return met, first_mean, last_mean, window
 

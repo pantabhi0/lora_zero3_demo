@@ -66,7 +66,10 @@ from src.metrics import (
 )
 
 CONTEXT = contextlib.nullcontext
-ACADEMIC_TAGS = {"baseline_1k", "2node_1k", "baseline_long", "2node_long"}
+ACADEMIC_TAGS = {
+    "baseline_1k", "2node_1k", "baseline_long", "2node_long",
+    "baseline_1k_4060", "baseline_long_4060",
+}
 
 
 def parse_args() -> argparse.Namespace:

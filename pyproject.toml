@@ -18,3 +18,7 @@ dependencies = [
 package = false
 
 [tool.uv.sources]
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
