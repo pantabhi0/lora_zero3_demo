@@ -28,6 +28,8 @@ import sys
 import time
 from pathlib import Path
 
+import math
+
 import numpy as np
 import torch
 import torch.distributed as dist
@@ -473,6 +475,7 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
     consumed = 0
     step = 0
     running_loss = 0.0
+    finite_loss_count = 0
     samples_processed = 0
     tokens_seen = 0
     data_ms_by_step = {}
@@ -482,6 +485,7 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
     samples_this_rank_by_step = {}
     samples_total_by_step = {}
     tokens_seen_by_step = {}
+    non_finite_loss_updates: set[int] = set()
     updates_total = max(1, int(np.ceil(budget / (world_size * batch_size * accum))))
     eval_steps = set(max(1, int(round(updates_total * frac)))
                     for frac in np.arange(0.1, 1.01, 0.1))
@@ -520,7 +524,17 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
                     loss.backward()
                 end_e.record()
                 compute_collector.record(step, start_e, end_e)
-                running_loss += float(out.loss.item())
+                loss_val = float(out.loss.item())
+                if math.isfinite(loss_val):
+                    running_loss += loss_val
+                    finite_loss_count += 1
+                else:
+                    non_finite_loss_updates.add(step)
+                    log_rank(
+                        f"step {step} micro {micro}: non-finite loss={loss_val}, "
+                        "excluded from step average (GradScaler will skip optimizer step)",
+                        rank,
+                    )
         if scaler is not None:
             scaler.step(optimizer)
             scaler.update()
@@ -538,11 +552,15 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
         samples_this_rank_by_step[step - 1] = batch_size * accum
         samples_total_by_step[step - 1] = world_size * batch_size * accum
         tokens_seen_by_step[step - 1] = tokens_seen
-        step_loss = running_loss / accum
+        if finite_loss_count > 0:
+            step_loss = running_loss / finite_loss_count
+        else:
+            step_loss = float("nan")
         running_loss = 0.0
+        finite_loss_count = 0
         live.write_row({
             "step": step,
-            "loss": round(step_loss, 6),
+            "loss": "" if math.isnan(step_loss) else round(step_loss, 6),
             "samples_processed": samples_processed,
             "tokens_seen": tokens_seen,
         })
