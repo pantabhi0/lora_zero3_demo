@@ -11,9 +11,11 @@ Design constraints (see AGENTS.md):
 from __future__ import annotations
 
 import csv
+import importlib.metadata
 import json
 import math
 import os
+import platform
 import re
 import socket
 import subprocess
@@ -26,7 +28,11 @@ from typing import Dict, Iterable, List, Optional, Sequence
 import torch
 
 RUN_COLUMNS = ["step", "loss", "samples_processed"]
-TIMING_COLUMNS = ["step", "compute_ms", "comm_ms", "data_ms", "eval_ms", "other_ms"]
+TIMING_COLUMNS = [
+    "step", "compute_ms", "comm_ms", "data_ms", "eval_ms", "other_ms",
+    "rank", "micro_batches", "samples_this_rank", "samples_total",
+    "tokens_seen", "wait_ms",
+]
 SUMMARY_COLUMNS = [
     "run_tag",
     "world_size",
@@ -182,7 +188,44 @@ SYSTEM_COLUMNS = [
     "disk_read_bytes", "disk_write_bytes",
     "nic_rx_bytes", "nic_tx_bytes", "nic_rx_packets", "nic_tx_packets",
     "nic_rx_errors", "nic_tx_errors", "nic_rx_drops", "nic_tx_drops",
+    "gpu_power_limit_w", "gpu_throttle_reasons",
+    "gpu_sw_power_cap", "gpu_sw_thermal_slowdown",
+    "gpu_hw_thermal_slowdown", "gpu_hw_power_brake_slowdown",
 ]
+
+
+def _active_flag(value: str) -> str:
+    value = value.strip()
+    if value == "Active":
+        return "1"
+    if value == "Not Active":
+        return "0"
+    return ""
+
+
+def parse_gpu_throttle_line(line: str) -> Dict[str, str]:
+    """Parse one nvidia-smi throttle/power-limit CSV line into columns."""
+    fields = [part.strip() for part in line.split(",")]
+    keys = [
+        "gpu_power_limit_w", "gpu_throttle_reasons", "gpu_sw_power_cap",
+        "gpu_sw_thermal_slowdown", "gpu_hw_thermal_slowdown",
+        "gpu_hw_power_brake_slowdown",
+    ]
+    out = {k: "" for k in keys}
+    if not fields:
+        return out
+    power = fields[0] if len(fields) > 0 else ""
+    power_num = power.split()[0] if power else ""
+    if power_num and power_num != "[N/A]":
+        try:
+            out["gpu_power_limit_w"] = str(float(power_num))
+        except ValueError:
+            out["gpu_power_limit_w"] = power
+    if len(fields) > 1:
+        out["gpu_throttle_reasons"] = fields[1]
+    for key, value in zip(keys[2:], fields[2:]):
+        out[key] = _active_flag(value)
+    return out
 
 
 def system_csv_path(output_dir: str, run_tag: str, rank: int) -> Path:
@@ -348,6 +391,22 @@ class SystemSampler:
                 "gpu_mem_used_mib"]
         return dict(zip(keys, fields))
 
+    def _read_gpu_throttle(self) -> Dict[str, str]:
+        result = subprocess.run(
+            ["nvidia-smi",
+             "--query-gpu=enforced.power.limit,clocks_throttle_reasons.active,"
+             "clocks_throttle_reasons.sw_power_cap,"
+             "clocks_throttle_reasons.sw_thermal_slowdown,"
+             "clocks_throttle_reasons.hw_thermal_slowdown,"
+             "clocks_throttle_reasons.hw_power_brake_slowdown",
+             "--format=csv,noheader,nounits"],
+            check=True, capture_output=True, text=True, timeout=10,
+        )
+        lines = result.stdout.splitlines()
+        if not lines:
+            raise ValueError("nvidia-smi returned no throttle rows")
+        return parse_gpu_throttle_line(lines[0])
+
     def _read_sensors_json(self) -> str:
         result = subprocess.run(
             ["sensors", "-j"], check=True, capture_output=True,
@@ -415,6 +474,7 @@ class SystemSampler:
                 self._warn_once(name, exc)
 
         grouped("gpu", self._read_gpu, row.update)
+        grouped("gpu_throttle", self._read_gpu_throttle, row.update)
         grouped("cpu_temp", self._read_cpu_temp,
                 lambda v: row.update(cpu_temp_c="" if v is None else v))
         grouped("cpu_freq", self._read_cpufreq,
@@ -577,12 +637,20 @@ def write_timing_csv(
     comm: Dict[int, float], data: Optional[Dict[int, float]] = None,
     evaluation: Optional[Dict[int, float]] = None,
     other: Optional[Dict[int, float]] = None,
+    micro_batches: Optional[Dict[int, int]] = None,
+    samples_this_rank: Optional[Dict[int, int]] = None,
+    samples_total: Optional[Dict[int, int]] = None,
+    tokens_seen: Optional[Dict[int, int]] = None,
+    wait_ms: Optional[Dict[int, float]] = None,
 ) -> Path:
     path = timing_csv_path(output_dir, run_tag, rank)
     with open(path, "w", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=TIMING_COLUMNS)
         writer.writeheader()
-        for step in sorted(set(compute) | set(comm)):
+        for step in sorted(set(compute) | set(comm) | set(micro_batches or {})):
+            wait_value = ""
+            if wait_ms is not None and step in wait_ms and wait_ms[step] is not None:
+                wait_value = round(float(wait_ms[step]), 3)
             writer.writerow(
                 {
                     "step": step,
@@ -591,6 +659,12 @@ def write_timing_csv(
                     "data_ms": round((data or {}).get(step, 0.0), 3),
                     "eval_ms": round((evaluation or {}).get(step, 0.0), 3),
                     "other_ms": round((other or {}).get(step, 0.0), 3),
+                    "rank": rank,
+                    "micro_batches": (micro_batches or {}).get(step, ""),
+                    "samples_this_rank": (samples_this_rank or {}).get(step, ""),
+                    "samples_total": (samples_total or {}).get(step, ""),
+                    "tokens_seen": (tokens_seen or {}).get(step, ""),
+                    "wait_ms": wait_value,
                 }
             )
     return path
@@ -612,9 +686,69 @@ def write_summary_csv(
     return path
 
 
+def collect_library_versions() -> Dict[str, str]:
+    """Best-effort runtime library versions; missing packages are blank."""
+    versions: Dict[str, str] = {
+        "python": platform.python_version(),
+        "torch": str(torch.__version__),
+        "cuda": str(torch.version.cuda or ""),
+    }
+    for package in ("transformers", "peft", "accelerate", "datasets", "numpy"):
+        try:
+            versions[package] = importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            versions[package] = ""
+    return versions
+
+
+def collect_driver_version() -> str:
+    """NVIDIA driver version via nvidia-smi; blank on failure."""
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=driver_version",
+             "--format=csv,noheader"],
+            check=True, capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    return lines[0] if lines else ""
+
+
+def collect_git_info() -> Dict[str, object]:
+    """Git commit + dirty flag; env overrides work on nodes without .git."""
+    commit = os.environ.get("HETERO_GIT_COMMIT", "").strip()
+    dirty_env = os.environ.get("HETERO_GIT_DIRTY", "").strip()
+    dirty: Optional[bool] = None
+    if dirty_env in ("0", "false", "False"):
+        dirty = False
+    elif dirty_env in ("1", "true", "True"):
+        dirty = True
+    if not commit:
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "HEAD"], check=True,
+                capture_output=True, text=True, timeout=10,
+            )
+            commit = result.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            commit = "unknown"
+    if dirty is None:
+        try:
+            result = subprocess.run(
+                ["git", "status", "--porcelain"], check=True,
+                capture_output=True, text=True, timeout=10,
+            )
+            dirty = bool(result.stdout.strip())
+        except (OSError, subprocess.SubprocessError):
+            dirty = None
+    return {"git_commit": commit, "git_dirty": dirty}
+
+
 def write_metadata(output_dir: str, run_tag: str, cfg: dict, rank: int,
                    world_size: int, resolved_config_path: Optional[Path] = None,
-                   link_facts: Optional[Dict[str, str]] = None) -> Path:
+                   link_facts: Optional[Dict[str, str]] = None,
+                   run_info: Optional[Dict[str, object]] = None) -> Path:
     run_dir = Path(output_dir) / run_tag
     run_dir.mkdir(parents=True, exist_ok=True)
     metadata = {
@@ -630,6 +764,8 @@ def write_metadata(output_dir: str, run_tag: str, cfg: dict, rank: int,
     }
     if link_facts is not None:
         metadata["link"] = link_facts
+    if run_info is not None:
+        metadata.update(run_info)
     path = run_dir / f"metadata_rank{rank}.json"
     path.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
     if rank == 0:

@@ -18,7 +18,29 @@ from pathlib import Path
 CAMPAIGNS = {
     "1k": ("baseline_1k", "2node_1k"),
     "long": ("baseline_long", "2node_long"),
+    "2node_4060_2050": ("baseline_long_4060", "2node_long_4060_2050"),
 }
+
+A64_BASELINES = ("baseline_long_4060_a64", "baseline_long_2050_a64")
+A64_HETERO = "2node_long_4060_2050_a64"
+A64_SCALE = "a64"
+
+SYSTEM_STAT_KEYS = (
+    ("gpu_clock_sm_mhz", "GPU SM clock (MHz)"),
+    ("gpu_clock_mem_mhz", "GPU memory clock (MHz)"),
+    ("gpu_temp_c", "GPU temp (°C)"),
+    ("gpu_power_w", "GPU power (W)"),
+    ("gpu_util_pct", "GPU utilization (%)"),
+    ("cpu_temp_c", "CPU temp (°C)"),
+    ("cpu_freq_avg_khz", "CPU avg freq (kHz)"),
+)
+
+THROTTLE_FLAG_COLUMNS = (
+    ("gpu_sw_power_cap", "SW power cap"),
+    ("gpu_sw_thermal_slowdown", "SW thermal slowdown"),
+    ("gpu_hw_thermal_slowdown", "HW thermal slowdown"),
+    ("gpu_hw_power_brake_slowdown", "HW power-brake slowdown"),
+)
 
 
 def rows(path: Path) -> list[dict]:
@@ -753,11 +775,350 @@ def write_demo_report(scale: str, tags: tuple[str, str], out: Path,
     (out / f"demo_report_{scale}.md").write_text("\n".join(lines))
 
 
+def a64_missing_baselines() -> list[str]:
+    """Missing artifacts for the accum=64 single-GPU baselines (hetero optional)."""
+    missing = []
+    for tag in A64_BASELINES:
+        required = [
+            Path("logs") / f"run_{tag}_rank0.csv",
+            Path("logs") / f"timing_{tag}_rank0.csv",
+            Path("logs") / f"validation_{tag}_rank0.csv",
+            Path("logs") / f"gpu_{tag}_rank0.csv",
+            Path("logs") / tag / "metadata.json",
+        ]
+        missing.extend(str(path) for path in required if not path.exists())
+    return missing
+
+
+def _system_stats(data: list[dict], key: str):
+    vals = [_num(r, key) for r in data]
+    vals = [v for v in vals if v is not None and math.isfinite(v)]
+    if not vals:
+        return None
+    return min(vals), sum(vals) / len(vals), max(vals), len(vals)
+
+
+def _throttle_stats(data: list[dict]):
+    """Per-flag active-row counts; None means column absent (old CSV)."""
+    out = {}
+    for key, _label in THROTTLE_FLAG_COLUMNS:
+        if not data or key not in data[0]:
+            out[key] = None
+            continue
+        active = 0
+        known = 0
+        for row in data:
+            raw = (row.get(key) or "").strip()
+            if raw in ("0", "1"):
+                known += 1
+                if raw == "1":
+                    active += 1
+        out[key] = (active, known)
+    return out
+
+
+def ansi_to_rows(path: Path) -> list[dict]:
+    """Old- and new-schema timing CSV rows (DictReader fills missing blanks)."""
+    return rows(path)
+
+
+def comm_test_estimate(tag: str = "smoke_2node_a64",
+                       logs_dir: Path = Path("logs_smoke")) -> dict:
+    """Estimate pure transfer time from rank1 timing CSV.
+
+    Excludes update 0 (warm-up/allocation) and returns rank1 mean comm_ms as
+    an estimate, not an exact value; rank0 comm_ms includes waiting for the
+    slower GPU and is kept separately for context.
+    """
+    rank1 = rows(logs_dir / f"timing_{tag}_rank1.csv")
+    rank0 = rows(logs_dir / f"timing_{tag}_rank0.csv")
+
+    def _avg_after_first(data):
+        vals = [f(r, "comm_ms") for r in data[1:]]
+        return sum(vals) / len(vals) if vals else None
+
+    return {
+        "tag": tag,
+        "updates": len(rank1),
+        "rank1_comm_ms_est": _avg_after_first(rank1),
+        "rank0_comm_ms": _avg_after_first(rank0),
+        "note": ("rank1 comm_ms is the closest estimate of pure transfer "
+                 "time, not an exact value; rank0 includes imbalance wait"),
+    }
+
+
+def _summary_row(summary: list[dict], tag: str):
+    return next((r for r in summary if r.get("run_tag") == tag), None)
+
+
+def write_a64_summary(out: Path) -> None:
+    """Write baseline comparison, system stats, throttle flags, pending hetero."""
+    summary = rows(Path("logs") / "academic_summary.csv")
+    selected = {tag: _summary_row(summary, tag) for tag in A64_BASELINES}
+    present = [tag for tag in A64_BASELINES if selected[tag] is not None]
+
+    lines = ["# Analysis summary: a64 (batch_size=1, accum=64)", ""]
+    lines += [
+        "Comparisons use `tokens_seen`; update counts differ only if the "
+        "config differs. Baseline rows below come from `academic_summary.csv`.",
+        "",
+        "| Run | GPU | World | Samples | Updates | Wall s | Samples/s | Tokens/s | "
+        "Compute ms/update | Comm ms/update | Train loss (final) | "
+        "Train loss (last-10% mean) | Val loss | Peak VRAM alloc/reserved MiB |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | "
+        "---: | ---: | ---: | ---: |",
+    ]
+    for tag in present:
+        row = selected[tag]
+        final_loss, mean_loss = train_loss_columns(tag)
+        vram = (f"{row.get('peak_vram_allocated_mib', '')}/"
+                f"{row.get('peak_vram_reserved_mib', '')}")
+        lines.append(
+            f"| {tag} | {row.get('gpu_name', '') or _baseline_gpu_name(tag)} | "
+            f"{row.get('world_size', '')} | "
+            f"{row.get('total_samples', '')} | {row.get('total_updates', '')} | "
+            f"{row.get('wall_clock_s', '')} | {row.get('samples_per_sec', '')} | "
+            f"{row.get('tokens_per_sec', '')} | "
+            f"{row.get('compute_ms_per_update_avg', '')} | "
+            f"{row.get('comm_ms_per_update_avg', '')} | {final_loss} | "
+            f"{mean_loss} | {row.get('final_val_loss', '')} | {vram} |")
+    if not present:
+        lines.append("| n/a | | | | | | | | | | | | | |")
+
+    # Ideal unequal-speed estimate from the two measured baselines.
+    ideal = None
+    if len(present) == 2:
+        r4060 = f(selected["baseline_long_4060_a64"], "samples_per_sec")
+        r2050 = f(selected["baseline_long_2050_a64"], "samples_per_sec")
+        if r4060 > 0:
+            ideal = 1.0 + r2050 / r4060
+    lines += ["", "## Ideal heterogeneous speedup", ""]
+    if ideal is None:
+        lines.append("Unavailable until both accum=64 baselines are present.")
+    else:
+        lines.append(
+            "Ideal hetero speedup = 1 + R(2050_a64) / R(4060_a64) = "
+            f"1 + {r2050:.6g} / {r4060:.6g} = **{ideal:.4f}x** "
+            "(compute-only estimate; does not include communication).")
+
+    lines += ["", "## System metrics (min / mean / max)", ""]
+    for tag in present:
+        for rank in (0, 1):
+            data = rows(Path("logs") / f"system_{tag}_rank{rank}.csv")
+            if not data:
+                continue
+            lines.append(f"### `{tag}` rank {rank}")
+            lines.append("| Metric | Min | Mean | Max | Samples |")
+            lines.append("| --- | ---: | ---: | ---: | ---: |")
+            for key, label in SYSTEM_STAT_KEYS:
+                stats = _system_stats(data, key)
+                if stats is None:
+                    lines.append(f"| {label} | n/a | n/a | n/a | 0 |")
+                else:
+                    lo, mean, hi, count = stats
+                    lines.append(
+                        f"| {label} | {lo:.2f} | {mean:.2f} | {hi:.2f} | {count} |")
+            throttle = _throttle_stats(data)
+            lines += ["", "Throttle flags (rows active / rows readable):", ""]
+            for key, label in THROTTLE_FLAG_COLUMNS:
+                stat = throttle.get(key)
+                if stat is None:
+                    lines.append(f"- {label}: not recorded in this CSV")
+                else:
+                    lines.append(f"- {label}: {stat[0]} / {stat[1]}")
+            active_any = any(
+                stat is not None and stat[0] > 0 for stat in throttle.values())
+            if active_any:
+                lines.append(
+                    "- Throttling signs present: at least one throttle flag "
+                    "was active during sampling.")
+            lines.append("")
+
+    lines += ["## Heterogeneous run (pending)", ""]
+    hetero_row = _summary_row(summary, A64_HETERO)
+    hetero_ready = (hetero_row is not None
+                    and (Path("logs") / f"run_{A64_HETERO}_rank0.csv").exists())
+    if not hetero_ready:
+        lines += [
+            "`2node_long_4060_2050_a64` has not been run yet. The fields below "
+            "are intentionally blank; no speedup or efficiency is claimed.",
+            "",
+            "| Metric | Value |",
+            "| --- | --- |",
+            "| Speedup = T(4060_a64) / T(hetero) | pending |",
+            "| Parallel efficiency = speedup / ideal | pending |",
+            "| Per-rank work share | pending |",
+            "| Wait time ms/update | pending |",
+            "| Comm time ms/update | pending |",
+        ]
+    else:
+        t4060 = f(selected["baseline_long_4060_a64"], "wall_clock_s") \
+            if "baseline_long_4060_a64" in present else 0.0
+        t_het = f(hetero_row, "wall_clock_s")
+        speedup = t4060 / t_het if t_het > 0 else None
+        eff = speedup / ideal if (speedup is not None and ideal) else None
+        lines += [
+            "| Metric | Value |",
+            "| --- | ---: |",
+            f"| Speedup = T(4060_a64) / T(hetero) | "
+            f"{'n/a' if speedup is None else f'{speedup:.4f}x'} |",
+            f"| Parallel efficiency = speedup / ideal | "
+            f"{'n/a' if eff is None else f'{eff:.4f}'} |",
+            f"| Per-rank work share | see timing CSV samples_this_rank |",
+            f"| Wait time ms/update | see timing CSV wait_ms |",
+            f"| Comm time ms/update | {hetero_row.get('comm_ms_per_update_avg', '')} |",
+        ]
+    lines += ["", "## Per-update timing fields", "",
+              "New timing CSVs carry `micro_batches`, `samples_this_rank`, "
+              "`samples_total`, `tokens_seen`, `compute_ms`, `data_ms`, "
+              "`comm_ms`, `wait_ms` (0 for single GPU, blank for 2-node), "
+              "`eval_ms`, `other_ms` per rank and update. Old CSVs with only "
+              "the original six columns still load; absent fields are blank.",
+              ""]
+    (out / "summary_a64.md").write_text("\n".join(lines) + "\n")
+
+
+def write_a64_tokens_comparison(out: Path) -> None:
+    validation = {tag: rows(Path("logs") / f"validation_{tag}_rank0.csv")
+                  for tag in A64_BASELINES}
+    points = sorted({int(f(row, "tokens_seen")) for data in validation.values()
+                     for row in data})
+    lines = [
+        f"# Token-aligned validation comparison: {A64_SCALE}", "",
+        "Validation curves are compared on `tokens_seen`, never raw optimizer step.",
+        "", "| tokens_seen | baseline_4060_a64 val_loss | baseline_2050_a64 val_loss |",
+        "| ---: | ---: | ---: |",
+    ]
+    for token_count in points:
+        vals = []
+        for tag in A64_BASELINES:
+            match = next((f(row, "val_loss") for row in validation[tag]
+                          if int(f(row, "tokens_seen")) == token_count), "")
+            vals.append(match)
+        lines.append(f"| {token_count} | {vals[0]} | {vals[1]} |")
+    (out / f"validation_tokens_{A64_SCALE}.md").write_text("\n".join(lines) + "\n")
+
+
+def write_a64_speedup_file(out: Path) -> None:
+    """Speedup/efficiency file: ideal always when baselines exist, hetero only when present."""
+    summary = rows(Path("logs") / "academic_summary.csv")
+    r4060 = _summary_row(summary, "baseline_long_4060_a64")
+    r2050 = _summary_row(summary, "baseline_long_2050_a64")
+    lines = ["# Speedup, ideal and parallel efficiency: a64", ""]
+    ideal = None
+    if r4060 and r2050 and f(r4060, "samples_per_sec") > 0:
+        ideal = 1.0 + f(r2050, "samples_per_sec") / f(r4060, "samples_per_sec")
+        lines.append(f"Measured baselines: R(4060_a64) = "
+                     f"{f(r4060, 'samples_per_sec'):.4f} samples/s, "
+                     f"R(2050_a64) = {f(r2050, 'samples_per_sec'):.4f} samples/s.")
+        lines.append(f"Ideal hetero speedup = 1 + R(2050_a64)/R(4060_a64) = "
+                     f"**{ideal:.4f}x**.")
+    else:
+        lines.append("Ideal hetero speedup unavailable: both baselines required.")
+    lines += ["", "| Metric | Value |", "| --- | ---: |",
+              f"| Ideal hetero speedup | {'pending' if ideal is None else f'{ideal:.4f}x'} |"]
+    hetero = _summary_row(summary, A64_HETERO)
+    if hetero is None:
+        lines += [
+            "| Speedup = T(4060_a64)/T(hetero) | pending (hetero run absent) |",
+            "| Parallel efficiency = speedup / ideal | pending (hetero run absent) |",
+            "| Per-rank work share | pending |",
+            "| Wait time | pending |",
+            "| Comm time | pending |",
+        ]
+    else:
+        t4060 = f(r4060, "wall_clock_s") if r4060 else 0.0
+        t_het = f(hetero, "wall_clock_s")
+        speedup = t4060 / t_het if t_het > 0 else None
+        eff = (speedup / ideal) if (speedup is not None and ideal) else None
+        lines += [
+            f"| Speedup = T(4060_a64)/T(hetero) | "
+            f"{'n/a' if speedup is None else f'{speedup:.4f}x'} |",
+            f"| Parallel efficiency = speedup / ideal | "
+            f"{'n/a' if eff is None else f'{eff:.4f}'} |",
+            f"| Per-rank work share | see timing CSV |",
+            f"| Wait time | see timing CSV wait_ms |",
+            f"| Comm time | {hetero.get('comm_ms_per_update_avg', '')} ms/update |",
+        ]
+    (out / f"speedup_efficiency_{A64_SCALE}.md").write_text("\n".join(lines) + "\n")
+
+
+def _baseline_gpu_name(tag: str) -> str:
+    path = Path("logs") / tag / "metadata.json"
+    if not path.exists():
+        return ""
+    try:
+        data = json.loads(path.read_text())
+    except (ValueError, OSError):
+        return ""
+    return str(data.get("gpu_name", "") or "")
+
+
+def plot_a64_clocks_temp(out: Path) -> None:
+    """Side-by-side clocks/temperature/power over time for both baselines."""
+    import matplotlib.pyplot as plt
+
+    series = {}
+    for tag in A64_BASELINES:
+        data = rows(Path("logs") / f"system_{tag}_rank0.csv")
+        if data:
+            series[tag] = data
+    if not series:
+        return
+    fig, axes = plt.subplots(4, 1, figsize=(10, 10), sharex=True)
+    for tag, data in series.items():
+        label = _baseline_gpu_name(tag) or tag
+        x = _series(data, "elapsed_s")
+        axes[0].plot(x, _series(data, "gpu_clock_sm_mhz"), label=f"{label} SM")
+        axes[0].plot(x, _series(data, "gpu_clock_mem_mhz"), alpha=0.6,
+                     label=f"{label} mem")
+        axes[1].plot(x, _series(data, "gpu_temp_c"), label=label)
+        axes[2].plot(x, _series(data, "gpu_power_w"), label=label)
+        axes[3].plot(x, _series(data, "gpu_util_pct"), label=label)
+    axes[0].set(title=f"GPU clocks over time: {A64_SCALE}", ylabel="MHz")
+    axes[1].set(ylabel="GPU temp (°C)")
+    axes[2].set(ylabel="GPU power (W)")
+    axes[3].set(ylabel="GPU utilization (%)", xlabel="Elapsed seconds")
+    for ax in axes:
+        ax.grid(alpha=0.25)
+        ax.legend()
+    fig.tight_layout()
+    fig.savefig(out / f"clocks_temp_power_{A64_SCALE}.png", dpi=160)
+    plt.close(fig)
+
+
+def run_a64(out: Path) -> bool:
+    """Run accum=64 baseline analysis; returns whether both baselines are complete."""
+    missing = a64_missing_baselines()
+    complete = not missing
+    if not complete:
+        print(f"note: incomplete a64 baselines: missing {', '.join(missing)} — "
+              "per-run charts only where artifacts exist")
+    for tag in A64_BASELINES:
+        if rows(Path("logs") / f"run_{tag}_rank0.csv"):
+            plot_gpu(tag, out)
+            plot_system_charts(tag, out)
+            plot_vram(tag, out)
+    plot_a64_clocks_temp(out)
+    if complete:
+        write_a64_tokens_comparison(out)
+    else:
+        write_a64_speedup_file(out)
+    write_a64_summary(out)
+    write_a64_speedup_file(out)
+    return complete
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scale", choices=["1k", "long", "all"], required=True)
+    parser.add_argument("--scale", choices=["1k", "long", "a64", "all"], required=True)
     args = parser.parse_args()
-    scales = CAMPAIGNS if args.scale == "all" else {args.scale: CAMPAIGNS[args.scale]}
+    scales = CAMPAIGNS if args.scale == "all" else (
+        {args.scale: CAMPAIGNS[args.scale]} if args.scale != "a64" else {})
+    if args.scale in ("a64", "all"):
+        out = Path("logs") / "analysis" / A64_SCALE
+        out.mkdir(parents=True, exist_ok=True)
+        run_a64(out)
     for scale in scales:
         tags = CAMPAIGNS[scale]
         pair_complete = not missing_for(scale)

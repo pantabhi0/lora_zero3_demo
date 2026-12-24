@@ -43,6 +43,9 @@ from src.metrics import (
     LiveCSV,
     GPUUtilizationSampler,
     SystemSampler,
+    collect_driver_version,
+    collect_git_info,
+    collect_library_versions,
     collect_link_facts,
     system_csv_path,
     TimingCollector,
@@ -69,7 +72,40 @@ CONTEXT = contextlib.nullcontext
 ACADEMIC_TAGS = {
     "baseline_1k", "2node_1k", "baseline_long", "2node_long",
     "baseline_1k_4060", "baseline_long_4060", "baseline_long_2050",
+    "2node_long_4060_2050",
+    "baseline_long_4060_a64", "baseline_long_2050_a64",
+    "2node_long_4060_2050_a64",
 }
+
+
+def validate_run_policy(run_tag: str, output_dir: str,
+                        allow_non_academic: bool,
+                        validate_timings: bool = False) -> None:
+    """Academic tags may write under logs/; non-academic only logs_smoke/."""
+    if validate_timings or run_tag in ACADEMIC_TAGS:
+        return
+    if not allow_non_academic:
+        raise SystemExit(
+            f"academic run_tag must be one of {sorted(ACADEMIC_TAGS)}; "
+            f"got {run_tag!r} (use --allow-non-academic for logs_smoke/ runs)"
+        )
+    if Path(output_dir).as_posix().rstrip("/") != "logs_smoke":
+        raise SystemExit(
+            f"non-academic run {run_tag!r} must write only to logs_smoke/; "
+            f"got {output_dir!r}"
+        )
+
+
+def _update_tokens(token_counts: list[int], subset_size: int,
+                   world_size: int, step: int, local_count: int) -> int:
+    """Global tokens for one update; matches DataLoader epoch wrap-around."""
+    local_start = step * local_count
+    return sum(
+        token_counts[((local_start + local_pos) * world_size + other_rank)
+                     % subset_size]
+        for local_pos in range(local_count)
+        for other_rank in range(world_size)
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -88,6 +124,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--lora-r", type=int, default=None)
     p.add_argument("--lora-alpha", type=int, default=None)
     p.add_argument("--lora-dropout", type=float, default=None)
+    p.add_argument("--allow-non-academic", action="store_true",
+                   help="allow non-academic tags, only with logs_smoke/ output")
     return p.parse_args()
 
 
@@ -322,10 +360,10 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
         "dropout": args.lora_dropout if args.lora_dropout is not None else cfg["lora"]["dropout"],
     })
     lcfg["run_tag"] = run_tag
-    if not args.validate_timings and run_tag not in ACADEMIC_TAGS:
-        raise SystemExit(
-            f"academic run_tag must be one of {sorted(ACADEMIC_TAGS)}; got {run_tag!r}"
-        )
+    output_dir = lcfg.get("output_dir", "logs")
+    is_academic = run_tag in ACADEMIC_TAGS
+    validate_run_policy(run_tag, output_dir, args.allow_non_academic,
+                        args.validate_timings)
     config_hash = hashlib.sha256(
         json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -345,7 +383,6 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
     log_rank(f"config: budget={budget} samples, batch={batch_size}, "
              f"accum={accum}, world={world_size}", rank)
 
-    output_dir = lcfg.get("output_dir", "logs")
     Path(output_dir).mkdir(parents=True, exist_ok=True)
     active_marker = Path(output_dir) / ".training_active"
     if not args.validate_timings:
@@ -398,9 +435,24 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
                           batch_size, accum, seq_length, world_size, comm_collector)
         return
 
+    git_info = collect_git_info()
+    run_info = {
+        "gpu_name": torch.cuda.get_device_name(0),
+        "batch_size": batch_size,
+        "accum": accum,
+        "samples_per_update_rank": batch_size * accum,
+        "samples_per_update_total": world_size * batch_size * accum,
+        "split_mode": "none" if world_size == 1 else "equal",
+        "config_hash": config_hash,
+        "git_commit": git_info["git_commit"],
+        "git_dirty": git_info["git_dirty"],
+        "versions": collect_library_versions(),
+        "driver_version": collect_driver_version(),
+    }
     write_metadata(
         output_dir, run_tag, cfg, rank, world_size,
         link_facts=collect_link_facts(os.environ.get("NCCL_SOCKET_IFNAME", "")),
+        run_info=run_info,
     )
     live = LiveCSV(run_csv_path(output_dir, run_tag, rank), ["step", "loss", "samples_processed", "tokens_seen"])
     compute_collector = TimingCollector()
@@ -426,6 +478,10 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
     data_ms_by_step = {}
     eval_ms_by_step = {}
     update_wall_ms_by_step = {}
+    micro_batches_by_step = {}
+    samples_this_rank_by_step = {}
+    samples_total_by_step = {}
+    tokens_seen_by_step = {}
     updates_total = max(1, int(np.ceil(budget / (world_size * batch_size * accum))))
     eval_steps = set(max(1, int(round(updates_total * frac)))
                     for frac in np.arange(0.1, 1.01, 0.1))
@@ -474,13 +530,14 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
 
         samples_processed += world_size * batch_size * accum
         consumed = min(budget, samples_processed)
-        local_start = step * local_count
-        tokens_seen += sum(
-            token_counts[((local_start + local_pos) * world_size + other_rank) % subset_size]
-            for local_pos in range(local_count)
-            for other_rank in range(world_size)
+        tokens_seen += _update_tokens(
+            token_counts, subset_size, world_size, step, local_count
         )
         step += 1
+        micro_batches_by_step[step - 1] = accum
+        samples_this_rank_by_step[step - 1] = batch_size * accum
+        samples_total_by_step[step - 1] = world_size * batch_size * accum
+        tokens_seen_by_step[step - 1] = tokens_seen
         step_loss = running_loss / accum
         running_loss = 0.0
         live.write_row({
@@ -534,9 +591,19 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
                 - eval_ms_by_step.get(st, 0.0))
         for st in update_wall_ms_by_step
     }
-    timing_path = write_timing_csv(output_dir, run_tag, rank,
-                                   compute_clean, comm_ms_by_step,
-                                   data_ms_by_step, eval_ms_by_step, other_ms_by_step)
+    wait_by_step = (
+        {st: 0.0 for st in update_wall_ms_by_step} if world_size == 1 else None
+    )
+    timing_path = write_timing_csv(
+        output_dir, run_tag, rank,
+        compute_clean, comm_ms_by_step, data_ms_by_step,
+        eval_ms_by_step, other_ms_by_step,
+        micro_batches=micro_batches_by_step,
+        samples_this_rank=samples_this_rank_by_step,
+        samples_total=samples_total_by_step,
+        tokens_seen=tokens_seen_by_step,
+        wait_ms=wait_by_step,
+    )
 
     losses = load_losses(run_csv_path(output_dir, run_tag, rank))
     met, first_mean, last_mean, window = loss_criterion_met(losses)
@@ -555,7 +622,8 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
     final_val_loss = ""
     final_val_ppl = ""
     if rank == 0 and validation_path.exists():
-        rows = list(csv.DictReader(open(validation_path, newline="")))
+        with open(validation_path, newline="") as fh:
+            rows = list(csv.DictReader(fh))
         if rows:
             final_val_loss = float(rows[-1]["val_loss"])
             final_val_ppl = float(rows[-1]["val_perplexity"])
@@ -570,6 +638,7 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
              f"final={final_loss:.4f})", rank)
 
     if rank == 0:
+        summary_path = None if is_academic else Path(output_dir) / "smoke_summary.csv"
         write_summary_csv(output_dir, {
             "run_tag": run_tag,
             "world_size": world_size,
@@ -596,7 +665,7 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
             "bandwidth_utilization_pct": round(effective_bw / 125.0 * 100.0, 3),
             "final_val_loss": final_val_loss,
             "final_val_perplexity": final_val_ppl,
-        })
+        }, summary_path=summary_path)
         # Academic pair comparisons happen in offline analysis after both
         # campaign runs exist. Never compare against historical run_*.csv.
 

@@ -18,6 +18,8 @@ logs/.training_active
 !logs/*.csv
 # ...and the generated academic analysis figures/tables.
 !logs/analysis/
+# Non-academic smoke runs never enter academic summary or commits.
+logs_smoke/
 
 # --- Container image tarball (6.8 GB) ---
 hetero-demo.tar

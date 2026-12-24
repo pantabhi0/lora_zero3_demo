@@ -113,7 +113,9 @@ class TestParsers(unittest.TestCase):
             "cpu_util_pct,mem_total_kib,mem_available_kib,disk_read_bytes,"
             "disk_write_bytes,nic_rx_bytes,nic_tx_bytes,nic_rx_packets,"
             "nic_tx_packets,nic_rx_errors,nic_tx_errors,nic_rx_drops,"
-            "nic_tx_drops".split(","),
+            "nic_tx_drops,gpu_power_limit_w,gpu_throttle_reasons,"
+            "gpu_sw_power_cap,gpu_sw_thermal_slowdown,gpu_hw_thermal_slowdown,"
+            "gpu_hw_power_brake_slowdown".split(","),
         )
 
 
