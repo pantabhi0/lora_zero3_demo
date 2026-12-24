@@ -72,6 +72,25 @@ guaranteed speedup (no Tensor Cores on GTX 1650; FP16 ≈ FP32 rate).
 - During long training runs, after confirming startup, poll artifacts/logs no
   more often than every 15 minutes unless drastic change or an error requires
   immediate inspection. Do not repeatedly poll active run state.
+- NaN monitoring rule & exception: normally, stop and inspect immediately if
+  `NaN` loss appears during training. **Exception** for 2-epoch (`38,208`-sample)
+  runs on `sahil2801/CodeAlpaca-20k` (`seed=42`, `subset_size=19104`,
+  `seq_length=256`, `batch_size=1`): do NOT stop for `NaN` at the 12 known
+  `accum=64` steps `32, 39, 57, 164, 172, 239, 330, 337, 355, 462, 470, 538`
+  (corresponding to `samples_processed` `2008, 2436, 3592, 10464, 10968, 15268,
+  21112, 21540, 22696, 29568, 30072, 34372` in `accum=4`). Report and stop
+  immediately if `NaN` appears at any other step.
+- Known data issue (6 zero-label samples in `train_19104`): in
+  `sahil2801/CodeAlpaca-20k` (`seed=42`, `seq_length=256`), 6 training samples
+  (`idx=2007, 2432, 3589, 10460, 10964, 15264`; 0 in `val_100`) have zero
+  non-`-100` labels after tokenization/truncation (`idx=2007` has a 9x9 Sudoku
+  prompt filling all 256 tokens; the other 5 have `output == ""` where Qwen2.5
+  BPE merges `":\n"` + `"\n"` into `":\n\n"`, leaving `len(full_ids) ==
+  len(prompt_ids)`). `CrossEntropyLoss(ignore_index=-100)` returns `0.0/0.0 =
+  NaN` in both fp16 and fp32 on all GPUs; `GradScaler` skips `optimizer.step()`
+  and halves scale, leaving weights clean. `src/metrics.py` and `src/analyze.py`
+  skip non-finite losses in reporting. Keep `818d70f` training code unchanged so
+  all baselines remain comparable.
 - Resolved DDP configs live in `configs/resolved/`, are host-mounted into
   containers, and must be hash-checked on both ranks. `scripts/prepare_2node.sh`
   selects a completed baseline and prints the required scp/launch commands.

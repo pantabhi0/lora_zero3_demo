@@ -107,6 +107,39 @@ loss measure response-token prediction rather than prompt formatting tokens.
 This is intentionally different from historical runs, which used invalid
 pad-token prompt labels.
 
+#### Known data issue: 6 zero-label samples in `train_19104`
+
+In `sahil2801/CodeAlpaca-20k` (`seed=42`, `seq_length=256`), 6 samples in the
+19,104-example training split (0 in the 100-example validation split) produce
+zero non-`-100` labels after tokenization and truncation:
+
+- `idx=2007`: a 9x9 Sudoku grid in `input` fills `max_length=256`
+  (`prompt_len=256`, `full_len=256`), truncating away the entire response.
+- `idx=2432, 3589, 10460, 10964, 15264`: `output == ""` in CodeAlpaca-20k, and
+  Qwen2.5 BPE merges `":\n"` (`510`) + `"\n"` into `":\n\n"` (`1447`), making
+  `len(full_ids) == len(prompt_ids)` (`36, 40, 45, 36, 21` tokens).
+
+Because all shifted labels are `-100`, PyTorch `CrossEntropyLoss(ignore_index=-100)`
+evaluates `0.0 / 0.0 = NaN` in both fp16 and fp32 across GPUs (verified on both
+RTX 4060 and RTX 2050). During training, `GradScaler` detects the resulting
+`NaN` gradients on those updates, skips `optimizer.step()`, and halves the loss
+scale, leaving model weights clean and allowing training to continue identically.
+`src/metrics.py` (`load_losses`, `loss_criterion_met`) and `src/analyze.py`
+(`rolling_mean`, `last_window_mean`) skip non-finite values when computing
+summary metrics.
+
+For 2-epoch (`38,208`-sample, `batch_size=1`) single-GPU runs, this produces 12
+expected `NaN` rows (6 per epoch):
+
+- `accum=64` (`597` updates): steps `32, 39, 57, 164, 172, 239, 330, 337, 355,
+  462, 470, 538` (only `330` and `470` appear in 10-step console stdout).
+- `accum=4` (`9,552` updates): `samples_processed` `2008, 2436, 3592, 10464,
+  10968, 15268, 21112, 21540, 22696, 29568, 30072, 34372`.
+
+Operational exception: do not stop a long run for `NaN` at those 12 known steps;
+stop and report immediately if `NaN` appears at any other step. The `1k` subset
+(`0..999`) contains none of these samples.
+
 ### 2.3 Rank-disjoint training data
 
 The shuffled training subset is partitioned by rank with deterministic striding:
