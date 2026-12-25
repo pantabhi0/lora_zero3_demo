@@ -1,0 +1,89 @@
+{
+  "config_hash": "95570c07976625696ab86694591d74b3a1d286d4917f33ec468682c4408fda4c",
+  "dataset": {
+    "name": "sahil2801/CodeAlpaca-20k",
+    "seed": 42,
+    "subset_size": 19104,
+    "validation_size": 100
+  },
+  "driver_version": "620.73.04",
+  "git_commit": "8406dd104c5dcb8e350b142bfadd903789c7587b",
+  "git_dirty": false,
+  "gpu_name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "hostname": "prashiddha-pc",
+  "link": {
+    "driver": "r8169",
+    "duplex": "Full",
+    "iface": "enp12s0",
+    "mtu": "1500",
+    "speed": "1000Mb/s"
+  },
+  "lora": {
+    "alpha": 32,
+    "dropout": 0.05,
+    "r": 16,
+    "target_modules": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "o_proj",
+      "gate_proj",
+      "up_proj",
+      "down_proj"
+    ]
+  },
+  "micro_batch_by_rank": [
+    4,
+    1
+  ],
+  "micro_batch_size": 4,
+  "micro_batches": 39,
+  "model": {
+    "fp16": true,
+    "gradient_checkpointing": true,
+    "name": "Qwen/Qwen2.5-0.5B"
+  },
+  "power_mode": "performance",
+  "rank": 0,
+  "run_tag": "2node_long_4060_2050_a192",
+  "samples_per_update_rank": 156,
+  "samples_per_update_total": 192,
+  "split": [
+    156,
+    36
+  ],
+  "started_at": "2026-12-25T11:36:27Z",
+  "training": {
+    "batch_size": 1,
+    "learning_rate": 0.0001,
+    "micro_batch": [
+      4,
+      1
+    ],
+    "num_epochs": 2,
+    "seq_length": 256,
+    "split": [
+      156,
+      36
+    ],
+    "val_split": [
+      81,
+      19
+    ]
+  },
+  "val_split": [
+    81,
+    19
+  ],
+  "versions": {
+    "accelerate": "1.14.0",
+    "cuda": "13.0",
+    "datasets": "5.0.1",
+    "numpy": "2.5.2",
+    "peft": "0.20.0",
+    "python": "3.14.4",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.15.0"
+  },
+  "world_size": 2
+}

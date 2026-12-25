@@ -1,0 +1,16 @@
+[rank 1] resolved config sha256: 3eafc20d27078e57b9870ff9388db9e5ca87d4e9c17e026108be66b3d9344088
+[rank 1] config: budget=1920 samples, updates=10, split=[156, 36], micro_batch=[4, 1], val_split=[81, 19], world=2
+Using the latest cached version of the dataset since sahil2801/CodeAlpaca-20k couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'default' at /home/rakesh/.cache/huggingface/datasets/sahil2801___code_alpaca-20k/default/0.0.0/152bb5e9a29651266b018106053980070a0521a1 (last modified on Fri Dec 25 12:05:48 2026).
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+Loading weights:   0%|          | 0/290 [00:00<?, ?it/s]Loading weights:  84%|████████▍ | 243/290 [00:00<00:00, 2413.25it/s]Loading weights: 100%|██████████| 290/290 [00:00<00:00, 2547.21it/s]
+[rank 1] trainable LoRA params: 8798208
+/home/rakesh/lora_zero3_demo/src/train_lora.py:512: FutureWarning: `broadcast_buffers` is deprecated. Use `forward_sync_buffers` instead. IMPORTANT: unlike `broadcast_buffers=False`, `forward_sync_buffers=False` still syncs buffers at init. If you rely on buffers NOT being synced at init (e.g. rank-local buffers), keep using `broadcast_buffers=False` until `init_sync_buffers` is available.
+  ddp = DDP(model, device_ids=[0], gradient_as_bucket_view=True,
+/home/rakesh/lora_zero3_demo/src/train_lora.py:525: FutureWarning: `torch.cuda.amp.GradScaler(args...)` is deprecated. Please use `torch.amp.GradScaler('cuda', args...)` instead.
+  scaler = torch.cuda.amp.GradScaler(enabled=True) if cfg["model"].get("fp16", True) else None
+[rank 1] step 1: loss=0.9152 samples=192/1920
+[rank 1] step 10: loss=0.6370 samples=1920/1920
+[rank 1] done: 10 updates, 120.83s wall, 15.89 samples/s, compute=90008ms comm=4735ms comm%=5.0
+[rank 1] loss criterion: MET (first1=0.8551 last1=0.6142, final=0.6142)
+[rank 1] final trainable weights sha256: ccb3098e50d11e26ed83e650888505e418cc7b97644a63505c1c39257c8a0fd8

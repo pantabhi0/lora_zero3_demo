@@ -1,0 +1,158 @@
+\documentclass[11pt]{article}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+\newcommand{\median}{\operatorname{median}}
+
+\title{Micro-batch Profiler and Static Heterogeneous Scheduler}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section*{Notation}
+\begin{tabular}{ll}
+\toprule
+$W$ & number of GPUs (ranks), $k = 0,\dots,W-1$\\
+$N$ & global samples per optimizer update\\
+$D$, $E$ & number of training samples and epochs\\
+$b_k$ & micro-batch size of rank $k$\\
+$n_k$ & samples per update of rank $k$, with $\sum_k n_k = N$\\
+$r_k$ & profiled throughput of GPU $k$ at $b_k$ (samples/s)\\
+$t_c$ & communication time per update\\
+\bottomrule
+\end{tabular}
+
+\section{Profiler}
+Each GPU is profiled alone with the training model. A first step at $b=1$
+gives a memory-based estimate of the largest micro-batch,
+\begin{equation}
+\hat b = \frac{M_{\text{total}} - m_{\text{before}}}
+              {m_{\text{peak}} - m_{\text{before}}},
+\end{equation}
+where $M_{\text{total}}$ is the GPU memory, and $m_{\text{before}}$ and
+$m_{\text{peak}}$ are the allocated memory before and during the step. The
+estimate is for reference; the search relies on observed out-of-memory (OOM)
+errors. Throughput at size $b$ is
+\begin{equation}
+r(b) = \median_{j} \frac{b}{t_j},
+\end{equation}
+where $t_j$ is the duration of measured step $j$.
+
+\begin{algorithm}[H]
+\caption{Micro-batch profiling of one GPU}
+\begin{algorithmic}[1]
+\Require model, data pool, maximum size $b_{\max}$, warm-up steps $S_w$,
+  measured-step limits $S_{\min}, S_{\max}$, minimum measuring time $\tau$
+\Function{Measure}{$b$}
+  \State run $S_w$ warm-up training steps and discard them
+  \State $j \gets 0$
+  \While{$j < S_{\min}$ \textbf{or} $\big(\sum t < \tau$ \textbf{and} $j < S_{\max}\big)$}
+    \State time one synchronised training step as $t_j$
+    \State record memory, utilisation, clocks, temperature and power
+    \State $j \gets j+1$
+  \EndWhile
+  \State \Return success and $r(b)$
+  \State \textbf{on OOM:} clear the GPU cache and \Return failure
+\EndFunction
+\Statex
+\State $b \gets 1$;\quad $b_{\text{ok}} \gets 0$;\quad $b_{\text{fail}} \gets \varnothing$
+\While{$b \le b_{\max}$} \Comment{doubling}
+  \If{\Call{Measure}{$b$} fails}
+    \State $b_{\text{fail}} \gets b$; \textbf{break}
+  \EndIf
+  \State $b_{\text{ok}} \gets b$;\quad $b \gets 2b$
+\EndWhile
+\If{$b_{\text{fail}} \ne \varnothing$} \Comment{binary search}
+  \State $lo \gets b_{\text{ok}}+1$;\quad $hi \gets b_{\text{fail}}-1$
+  \While{$lo \le hi$}
+    \State $mid \gets \lfloor (lo+hi)/2 \rfloor$
+    \If{\Call{Measure}{$mid$} succeeds}
+      \State $b_{\text{ok}} \gets mid$;\quad $lo \gets mid+1$
+    \Else
+      \State $hi \gets mid-1$
+    \EndIf
+  \EndWhile
+\EndIf
+\State \Return $b_{\text{ok}}$ and $r(b)$ for every successful $b$
+\end{algorithmic}
+\end{algorithm}
+
+\section{Static split}
+A micro-batch size $b_k$ is chosen for each GPU from the profile. Samples are
+then divided in proportion to throughput and rounded to whole micro-batches:
+\begin{align}
+n_k^{\ast} &= N \, \frac{r_k}{\sum_{j} r_j}, \\
+n_k &\approx n_k^{\ast}, \qquad n_k \bmod b_k = 0, \qquad \sum_k n_k = N.
+\end{align}
+Each rank then runs $K_k = n_k / b_k$ micro-batches per update. The split is
+calculated once, set in the run configuration and fixed during training.
+
+\section{Scheduler and training}
+The number of updates is $U = \lfloor ED/N \rfloor$. Update $u$ uses the
+global window
+\begin{equation}
+\mathcal I_u = \big\{ (uN+i) \bmod D : 0 \le i < N \big\},
+\end{equation}
+and rank $k$ takes positions $[o_k,\, o_k+n_k)$ of it, where
+$o_k=\sum_{j<k} n_j$. With $c_i$ the number of labelled tokens of sample $i$,
+the per-sample loss is
+\begin{equation}
+\ell_i = \frac{1}{\max(c_i,1)} \sum_{t:\,y_{it}\ne -100}
+         -\log p_\theta(y_{it}\mid x_{i,\le t-1}),
+\end{equation}
+and each micro-batch $B$ on any rank back-propagates
+\begin{equation}
+L_B = \frac{W}{N} \sum_{i\in B} \ell_i .
+\end{equation}
+Data-parallel training averages the rank gradients, so every sample has equal
+weight regardless of which GPU processed it:
+\begin{equation}
+g = \frac{1}{W}\sum_{k=0}^{W-1} \sum_{B \in \text{rank } k} \nabla L_B
+  = \frac{1}{N} \sum_{i\in\mathcal I_u} \nabla \ell_i .
+\end{equation}
+
+\begin{algorithm}[H]
+\caption{Static heterogeneous training, rank $k$}
+\begin{algorithmic}[1]
+\Require $n_k$, $b_k$, $o_k$, $K_k$, $U$, trainable parameters $\theta$
+\For{$u = 0,\dots,U-1$}
+  \State $S \gets$ positions $[o_k, o_k+n_k)$ of $\mathcal I_u$
+  \For{$m = 1,\dots,K_k$}
+    \If{$m = K_k$}
+      \State synchronise GPU; \textbf{barrier} \Comment{timed as waiting}
+    \EndIf
+    \State $B \gets$ next $b_k$ samples of $S$
+    \If{$m < K_k$}
+      \State accumulate $\nabla L_B$ without communication
+    \Else
+      \State back-propagate $L_B$ and \textbf{all-reduce} gradients
+        \Comment{once per update}
+    \EndIf
+  \EndFor
+  \State optimizer step with gradient scaling; zero gradients
+  \State at evaluation updates, evaluate the local validation share
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\section{Performance model}
+With $r_{\text{ref}}$ the throughput of the fastest GPU, the predicted time per
+update and speedup are
+\begin{equation}
+T_{\text{solo}} = \frac{N}{r_{\text{ref}}}, \qquad
+T_{\text{het}} = \max_k \frac{n_k}{r_k} + t_c, \qquad
+S_{\text{pred}} = \frac{T_{\text{solo}}}{T_{\text{het}}} .
+\end{equation}
+The measured speedup uses wall-clock times of complete runs, $T^{\text{run}}$,
+and is compared with the ideal from solo-run throughputs $R_k$, which assumes
+no communication cost and perfect balance:
+\begin{equation}
+S = \frac{T^{\text{run}}_{\text{ref}}}{T^{\text{run}}_{\text{het}}}, \qquad
+S_{\text{ideal}} = \frac{\sum_k R_k}{R_{\text{ref}}}, \qquad
+\eta = \frac{S}{S_{\text{ideal}}} .
+\end{equation}
+
+\end{document}

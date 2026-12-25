@@ -1,0 +1,37 @@
+model:
+  name: Qwen/Qwen2.5-0.5B
+  fp16: true
+  gradient_checkpointing: true
+
+dataset:
+  name: sahil2801/CodeAlpaca-20k
+  subset_size: 19104
+  validation_size: 100
+  seed: 42
+
+training:
+  batch_size: 1
+  seq_length: 256
+  split: [156, 36]          # samples per update, by rank
+  micro_batch: [4, 1]     # micro-batch size, by rank
+  val_split: [81, 19]       # validation rows, by rank
+  learning_rate: 1.0e-4
+  num_epochs: 2
+  max_updates: 10
+
+lora:
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules:
+    - q_proj
+    - k_proj
+    - v_proj
+    - o_proj
+    - gate_proj
+    - up_proj
+    - down_proj
+
+logging:
+  output_dir: logs_smoke
+  run_tag: netprobe_hetero_a192

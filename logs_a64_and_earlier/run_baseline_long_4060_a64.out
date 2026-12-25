@@ -1,0 +1,71 @@
+[rank 0] resolved config sha256: fc77f0d664d5bacb8aa3f64c39f2b6c86cdf99f98b87fde6089c70bf43f7aa74
+[rank 0] config: budget=38208 samples, batch=1, accum=64, world=1
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+Loading weights:   0%|          | 0/290 [00:00<?, ?it/s]Loading weights: 100%|██████████| 290/290 [00:00<00:00, 5649.68it/s]
+[rank 0] trainable LoRA params: 8798208
+/home/prashiddha/lora_zero3_demo/src/train_lora.py:431: FutureWarning: `torch.cuda.amp.GradScaler(args...)` is deprecated. Please use `torch.amp.GradScaler('cuda', args...)` instead.
+  scaler = torch.cuda.amp.GradScaler(enabled=True) if cfg["model"].get("fp16", True) else None
+[rank 0] step 1: loss=0.8729 samples=64/38208
+[rank 0] step 10: loss=0.6280 samples=640/38208
+[rank 0] step 20: loss=0.7304 samples=1280/38208
+[rank 0] step 30: loss=0.5572 samples=1920/38208
+[rank 0] step 40: loss=0.5938 samples=2560/38208
+[rank 0] step 50: loss=0.6461 samples=3200/38208
+[rank 0] step 60: loss=0.5978 samples=3840/38208
+[rank 0] step 70: loss=0.6278 samples=4480/38208
+[rank 0] step 80: loss=0.5791 samples=5120/38208
+[rank 0] step 90: loss=0.5654 samples=5760/38208
+[rank 0] step 100: loss=0.6228 samples=6400/38208
+[rank 0] step 110: loss=0.5506 samples=7040/38208
+[rank 0] step 120: loss=0.5264 samples=7680/38208
+[rank 0] step 130: loss=0.5948 samples=8320/38208
+[rank 0] step 140: loss=0.5190 samples=8960/38208
+[rank 0] step 150: loss=0.6219 samples=9600/38208
+[rank 0] step 160: loss=0.4911 samples=10240/38208
+[rank 0] step 170: loss=0.5729 samples=10880/38208
+[rank 0] step 180: loss=0.6840 samples=11520/38208
+[rank 0] step 190: loss=0.5676 samples=12160/38208
+[rank 0] step 200: loss=0.5399 samples=12800/38208
+[rank 0] step 210: loss=0.6460 samples=13440/38208
+[rank 0] step 220: loss=0.5370 samples=14080/38208
+[rank 0] step 230: loss=0.5214 samples=14720/38208
+[rank 0] step 240: loss=0.5834 samples=15360/38208
+[rank 0] step 250: loss=0.6804 samples=16000/38208
+[rank 0] step 260: loss=0.6646 samples=16640/38208
+[rank 0] step 270: loss=0.6561 samples=17280/38208
+[rank 0] step 280: loss=0.5508 samples=17920/38208
+[rank 0] step 290: loss=0.5458 samples=18560/38208
+[rank 0] step 300: loss=0.5372 samples=19200/38208
+[rank 0] step 310: loss=0.5893 samples=19840/38208
+[rank 0] step 320: loss=0.4865 samples=20480/38208
+[rank 0] step 330: loss=nan samples=21120/38208
+[rank 0] step 340: loss=0.4830 samples=21760/38208
+[rank 0] step 350: loss=0.5720 samples=22400/38208
+[rank 0] step 360: loss=0.4954 samples=23040/38208
+[rank 0] step 370: loss=0.6320 samples=23680/38208
+[rank 0] step 380: loss=0.4942 samples=24320/38208
+[rank 0] step 390: loss=0.5171 samples=24960/38208
+[rank 0] step 400: loss=0.6629 samples=25600/38208
+[rank 0] step 410: loss=0.4867 samples=26240/38208
+[rank 0] step 420: loss=0.5644 samples=26880/38208
+[rank 0] step 430: loss=0.6420 samples=27520/38208
+[rank 0] step 440: loss=0.5052 samples=28160/38208
+[rank 0] step 450: loss=0.6038 samples=28800/38208
+[rank 0] step 460: loss=0.5622 samples=29440/38208
+[rank 0] step 470: loss=nan samples=30080/38208
+[rank 0] step 480: loss=0.5028 samples=30720/38208
+[rank 0] step 490: loss=0.4810 samples=31360/38208
+[rank 0] step 500: loss=0.4846 samples=32000/38208
+[rank 0] step 510: loss=0.4773 samples=32640/38208
+[rank 0] step 520: loss=0.4876 samples=33280/38208
+[rank 0] step 530: loss=0.5738 samples=33920/38208
+[rank 0] step 540: loss=0.5464 samples=34560/38208
+[rank 0] step 550: loss=0.4911 samples=35200/38208
+[rank 0] step 560: loss=0.5205 samples=35840/38208
+[rank 0] step 570: loss=0.4060 samples=36480/38208
+[rank 0] step 580: loss=0.4551 samples=37120/38208
+[rank 0] step 590: loss=0.5898 samples=37760/38208
+[rank 0] adapter saved to logs/baseline_long_4060_a64/adapter
+[rank 0] done: 597 updates, 3485.72s wall, 10.96 samples/s, compute=3443746ms comm=0ms comm%=0.0
+[rank 0] loss criterion: MET (first58=0.6415 last58=0.5190, final=0.5272)
