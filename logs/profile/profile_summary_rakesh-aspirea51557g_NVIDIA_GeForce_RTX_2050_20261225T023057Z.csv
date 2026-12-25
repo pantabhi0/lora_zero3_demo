@@ -1,0 +1,7 @@
+gpu_name,hostname,timestamp,micro_batch,estimate,success,oom,error,warmup_steps,measured_steps,samples_per_sec_mean,samples_per_sec_median,ms_per_sample_median,step_ms_median,peak_allocated_mib,peak_reserved_mib,gpu_util_pct_mean,gpu_util_pct_max,gpu_clock_sm_mhz_mean,gpu_clock_mem_mhz_mean,gpu_temp_c_mean,gpu_temp_c_max,gpu_power_w_mean,gpu_power_w_max,power_limit_w,throttle_active_rows,throttle_telemetry_rows,throttle_reasons
+NVIDIA GeForce RTX 2050,rakesh-aspirea51557g,20261225T023057Z,1,5.212,True,,,30,16,3.8608,3.8648,258.756,258.756,1597.934,1730.0,96.125,100.0,1308.625,6001.0,48.891,49.81,24.946,26.21,24.985,8,8,0x0000000000000004
+NVIDIA GeForce RTX 2050,rakesh-aspirea51557g,20261225T023057Z,2,5.212,True,,,30,9,4.239,4.2434,235.662,471.323,2128.691,2268.0,99.143,100.0,1531.714,6001.0,54.95,55.25,30.676,30.79,30.78,7,7,0x0000000000000004
+NVIDIA GeForce RTX 2050,rakesh-aspirea51557g,20261225T023057Z,4,5.212,True,,,30,8,4.3019,4.3038,232.356,929.422,3191.955,3362.0,99.462,100.0,1472.538,6001.0,57.861,58.31,30.778,30.93,30.89,13,13,0x0000000000000004
+NVIDIA GeForce RTX 2050,rakesh-aspirea51557g,20261225T023057Z,8,5.212,False,,oom,30,0,,,,,0.0,0.0,,,,,,,,,,0,0,
+NVIDIA GeForce RTX 2050,rakesh-aspirea51557g,20261225T023057Z,6,5.212,False,,oom,30,0,,,,,0.0,0.0,,,,,,,,,,0,0,
+NVIDIA GeForce RTX 2050,rakesh-aspirea51557g,20261225T023057Z,5,5.212,False,,oom,30,0,,,,,0.0,0.0,,,,,,,,,,0,0,

@@ -1,0 +1,61 @@
+{
+  "gpu_name": "NVIDIA GeForce RTX 2050",
+  "hostname": "rakesh-aspirea51557g",
+  "timestamp": "20261225T022649Z",
+  "device_total_memory_bytes": 3976790016,
+  "bf_bytes": 1031515136,
+  "af_bytes": 1596643840,
+  "estimate": 5.2116886987924085,
+  "max_micro_batch_worked": 4,
+  "first_failed": 8,
+  "tested": {
+    "1": true,
+    "2": true,
+    "4": true,
+    "5": false,
+    "6": false,
+    "8": false
+  },
+  "seq_length": 256,
+  "profile_pool_samples": 128,
+  "full_length_rows": 4,
+  "full_length_in_pool": 4,
+  "warmup_steps": 2,
+  "min_measured_steps": 4,
+  "min_measure_s": 3.0,
+  "max_measured_steps": 16,
+  "telemetry_interval_s": 0.5,
+  "config": "configs/resolved/baseline_long_2050_a64.yaml",
+  "config_hash_inputs": {
+    "model": {
+      "name": "Qwen/Qwen2.5-0.5B",
+      "fp16": true,
+      "gradient_checkpointing": true
+    },
+    "lora": {
+      "r": 16,
+      "alpha": 32,
+      "dropout": 0.05,
+      "target_modules": [
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "gate_proj",
+        "up_proj",
+        "down_proj"
+      ]
+    },
+    "training": {
+      "batch_size": 1,
+      "seq_length": 256,
+      "grad_accumulation_steps": 64,
+      "learning_rate": 0.0001,
+      "num_epochs": 2
+    },
+    "dataset_seed": 42
+  },
+  "summary_csv": "logs/profile/profile_summary_rakesh-aspirea51557g_NVIDIA_GeForce_RTX_2050_20261225T022649Z.csv",
+  "steps_csv": "logs/profile/profile_steps_rakesh-aspirea51557g_NVIDIA_GeForce_RTX_2050_20261225T022649Z.csv",
+  "telemetry_csv": "logs/profile/profile_telemetry_rakesh-aspirea51557g_NVIDIA_GeForce_RTX_2050_20261225T022649Z.csv"
+}

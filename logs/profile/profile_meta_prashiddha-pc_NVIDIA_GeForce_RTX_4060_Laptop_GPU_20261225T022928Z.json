@@ -1,0 +1,63 @@
+{
+  "gpu_name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "hostname": "prashiddha-pc",
+  "timestamp": "20261225T022928Z",
+  "device_total_memory_bytes": 8238792704,
+  "bf_bytes": 1031515136,
+  "af_bytes": 1596643840,
+  "estimate": 12.753338340428732,
+  "max_micro_batch_worked": 12,
+  "first_failed": 16,
+  "tested": {
+    "1": true,
+    "2": true,
+    "4": true,
+    "8": true,
+    "12": true,
+    "13": false,
+    "14": false,
+    "16": false
+  },
+  "seq_length": 256,
+  "profile_pool_samples": 128,
+  "full_length_rows": 4,
+  "full_length_in_pool": 4,
+  "warmup_steps": 30,
+  "min_measured_steps": 8,
+  "min_measure_s": 4.0,
+  "max_measured_steps": 16,
+  "telemetry_interval_s": 0.5,
+  "config": "configs/resolved/baseline_long_4060_a64.yaml",
+  "config_hash_inputs": {
+    "model": {
+      "name": "Qwen/Qwen2.5-0.5B",
+      "fp16": true,
+      "gradient_checkpointing": true
+    },
+    "lora": {
+      "r": 16,
+      "alpha": 32,
+      "dropout": 0.05,
+      "target_modules": [
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "gate_proj",
+        "up_proj",
+        "down_proj"
+      ]
+    },
+    "training": {
+      "batch_size": 1,
+      "seq_length": 256,
+      "grad_accumulation_steps": 64,
+      "learning_rate": 0.0001,
+      "num_epochs": 2
+    },
+    "dataset_seed": 42
+  },
+  "summary_csv": "logs/profile/profile_summary_prashiddha-pc_NVIDIA_GeForce_RTX_4060_Laptop_GPU_20261225T022928Z.csv",
+  "steps_csv": "logs/profile/profile_steps_prashiddha-pc_NVIDIA_GeForce_RTX_4060_Laptop_GPU_20261225T022928Z.csv",
+  "telemetry_csv": "logs/profile/profile_telemetry_prashiddha-pc_NVIDIA_GeForce_RTX_4060_Laptop_GPU_20261225T022928Z.csv"
+}
