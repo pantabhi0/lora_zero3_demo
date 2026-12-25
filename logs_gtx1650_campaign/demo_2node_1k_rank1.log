@@ -1,0 +1,23 @@
+[rank 1] resolved config sha256: 358fc40dcfc78b485d6769e5525ef200053136cfd8b7a40714ffbab16a71c6ee
+[rank 1] config: budget=1000 samples, batch=1, accum=4, world=2
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+Loading weights:   0%|          | 0/290 [00:00<?, ?it/s]Loading weights:  84%|████████▍ | 244/290 [00:00<00:00, 2413.11it/s]Loading weights: 100%|██████████| 290/290 [00:00<00:00, 2545.49it/s]
+[rank 1] trainable LoRA params: 8798208
+/home/james/lora_zero3_demo/src/train_lora.py:391: FutureWarning: `torch.cuda.amp.GradScaler(args...)` is deprecated. Please use `torch.amp.GradScaler('cuda', args...)` instead.
+  scaler = torch.cuda.amp.GradScaler(enabled=True) if cfg["model"].get("fp16", True) else None
+[rank 1] step 1: loss=0.7546 samples=8/1000
+[rank 1] step 10: loss=0.4361 samples=80/1000
+[rank 1] step 20: loss=1.0410 samples=160/1000
+[rank 1] step 30: loss=0.3250 samples=240/1000
+[rank 1] step 40: loss=0.5019 samples=320/1000
+[rank 1] step 50: loss=0.8461 samples=400/1000
+[rank 1] step 60: loss=0.7271 samples=480/1000
+[rank 1] step 70: loss=1.8494 samples=560/1000
+[rank 1] step 80: loss=0.6858 samples=640/1000
+[rank 1] step 90: loss=1.1727 samples=720/1000
+[rank 1] step 100: loss=0.8508 samples=800/1000
+[rank 1] step 110: loss=0.5209 samples=880/1000
+[rank 1] step 120: loss=1.3185 samples=960/1000
+[rank 1] done: 125 updates, 1651.93s wall, 0.61 samples/s, compute=1185015ms comm=35757ms comm%=2.9
+[rank 1] loss criterion: not met (first12=0.6983 last12=0.7475, final=1.6616)

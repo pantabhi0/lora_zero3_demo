@@ -1,0 +1,46 @@
+{
+  "dataset": {
+    "name": "sahil2801/CodeAlpaca-20k",
+    "seed": 42,
+    "subset_size": 1000,
+    "validation_size": 100
+  },
+  "hostname": "abhi-victus",
+  "link": {
+    "driver": "r8169",
+    "duplex": "Unknown! (255)",
+    "iface": "eno1",
+    "mtu": "1500",
+    "speed": "Unknown!"
+  },
+  "lora": {
+    "alpha": 32,
+    "dropout": 0.05,
+    "r": 16,
+    "target_modules": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "o_proj",
+      "gate_proj",
+      "up_proj",
+      "down_proj"
+    ]
+  },
+  "model": {
+    "fp16": true,
+    "gradient_checkpointing": true,
+    "name": "Qwen/Qwen2.5-0.5B"
+  },
+  "rank": 0,
+  "run_tag": "baseline_1k",
+  "started_at": "2026-12-21T07:55:22Z",
+  "training": {
+    "batch_size": 1,
+    "grad_accumulation_steps": 4,
+    "learning_rate": 0.0001,
+    "num_epochs": 1,
+    "seq_length": 256
+  },
+  "world_size": 1
+}

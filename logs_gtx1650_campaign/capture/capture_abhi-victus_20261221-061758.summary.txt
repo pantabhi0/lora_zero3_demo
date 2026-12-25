@@ -1,0 +1,20 @@
+capture: logs/capture/capture_abhi-victus_20261221-061758.pcap
+host: abhi-victus  iface: eno1  requested_seconds: 60
+link: mtu=1500  speed_mbps=1000  observed_mss=1460
+total_packets: 45425
+pcap_bytes: 1097430899
+--- protocol tally (IP header lines) ---
+45425 TCP
+--- packet length histogram (IP total length, bytes) ---
+<=128: 27032
+129-512: 35
+513-1024: 8
+1025-1500: 368
+>1500: 17982
+total_ip_bytes: 1096068125
+on_wire_segments_est: 782397 (MSS 1460 -> <=1500 B IP packets)
+note: IP lengths >1500 are TSO/GRO super-packets from the capturing host NIC;
+note: on the wire they are segmented to MTU-bounded frames (see link line).
+--- top talker IPs ---
+  27055 192.168.50.2
+  18370 192.168.50.1
