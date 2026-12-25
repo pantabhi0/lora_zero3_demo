@@ -23,6 +23,7 @@ from src.train_lora import (
     rank_indices,
     resolve_split,
     val_indices,
+    weights_sha256,
 )
 
 SUBSET, UPDATES = 19104, 199
@@ -187,3 +188,12 @@ class TestPilotReport(unittest.TestCase):
     def test_gate_is_not_rounded(self):
         self.assertEqual(verdict(1.11999), "STOP")
         self.assertTrue(verdict(1.12).startswith("GO"))
+
+
+class TestWeightsHash(unittest.TestCase):
+    def test_changes_only_with_trainable_weights(self):
+        a, b = _tiny_model(), _tiny_model()
+        self.assertEqual(weights_sha256(a), weights_sha256(b))
+        with torch.no_grad():
+            next(b.parameters()).add_(1)
+        self.assertNotEqual(weights_sha256(a), weights_sha256(b))

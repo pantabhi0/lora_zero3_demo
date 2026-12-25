@@ -302,6 +302,16 @@ def merge_loss_stats(per_rank: list[list[tuple]]) -> list[tuple]:
     return [tuple(map(sum, zip(*step))) for step in zip(*per_rank)]
 
 
+def weights_sha256(model) -> str:
+    """Hash of the trainable weights, to compare ranks after training."""
+    digest = hashlib.sha256()
+    for name, param in sorted(model.named_parameters()):
+        if param.requires_grad:
+            digest.update(name.encode())
+            digest.update(param.detach().cpu().numpy().tobytes())
+    return digest.hexdigest()
+
+
 def write_validation_row(path: Path, row: dict) -> None:
     exists = path.exists()
     with open(path, "a", newline="") as fh:
@@ -570,6 +580,7 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
     update_wall_ms_by_step = {}
     tokens_seen_by_step = {}
     skipped_by_step = {}
+    fed_by_step = []  # per update: hash of every sample actually fed
     loss_stats = []  # per update: (loss_sum, valid_samples, zero_label_count)
     run_rows = []
     eval_steps = set(max(1, int(round(updates_total * frac)))
@@ -581,6 +592,7 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
         current_step[0] = step
         loss_sum, valid_samples, zero_labels = 0.0, 0, 0
         wait_ms_by_step[step] = 0.0
+        fed_by_step.append([])
         for micro in range(accum):
             is_final = micro == accum - 1
             if is_final and args.distributed:
@@ -591,6 +603,9 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
                 wait_ms_by_step[step] = (time.monotonic() - wait_start) * 1000.0
             micro_data_start = time.monotonic()
             batch = next(iterator)
+            fed_by_step[step].extend(
+                hashlib.sha1(row.numpy().tobytes()).hexdigest()
+                for row in batch["input_ids"])
             input_ids = batch["input_ids"].to(device)
             attn = batch["attention_mask"].to(device)
             labels = batch["labels"].to(device)
@@ -794,6 +809,12 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
         }, summary_path=summary_path)
         # Academic pair comparisons happen in offline analysis after both
         # campaign runs exist. Never compare against historical run_*.csv.
+
+    state = {"rank": rank, "weights_sha256": weights_sha256(model),
+             "fed_by_step": fed_by_step}
+    (Path(output_dir) / run_tag / f"final_state_rank{rank}.json").write_text(
+        json.dumps(state) + "\n")
+    log_rank(f"final trainable weights sha256: {state['weights_sha256']}", rank)
 
     if args.distributed:
         dist.destroy_process_group()
