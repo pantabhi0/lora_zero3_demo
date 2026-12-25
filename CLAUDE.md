@@ -250,6 +250,17 @@ must print `2.13.0+cu130 13.0 True`, `get_device_name(0)` →
 
 ## Current state
 
+**Current campaign (2026-12-25): RTX 4060 + RTX 2050 static split (`a192`).**
+This overrides the GTX 1650, four-tag and IP statements in this file for those
+runs; see the hetero section of `AGENTS.md` for nodes and rules. Solo 4060
+2268.730 s, solo 2050 9761.149 s; hetero 1910.651 s and 1914.485 s; speedup
+1.1874x and 1.1850x against an ideal of 1.2324x. Report both hetero runs.
+Results: `logs/analysis/a192/`, `report.md` Part 1.
+
+The rest of this section is the earlier GTX 1650 campaign, whose artifacts are
+now kept locally in untracked `logs_*_campaign/` folders.
+
+
 Phases 0–6 PASS (network, bare-metal + dockerized hello, baseline, 2-node,
 profiler cross-check: hook 3785 ms vs profiler 3777 ms, WebUI). Demo
 metrics campaign (1k pair, bare-metal, Docker skipped per user) COMPLETE:

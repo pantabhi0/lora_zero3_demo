@@ -1,4 +1,74 @@
-# HeteroTrain Academic Campaign Report
+# HeteroTrain Campaign Report
+
+# Part 1: Heterogeneous static split, RTX 4060 + RTX 2050 (2026-12-25)
+
+Qwen2.5-0.5B base, fp16 LoRA, CodeAlpaca-20k (19104 training samples, 2 epochs,
+38208 samples), 192 samples per update, 199 updates, bare metal, direct gigabit
+Ethernet. Rank 0 is an RTX 4060 laptop GPU (8 GB, 156 samples per update,
+micro-batch 4); rank 1 is an RTX 2050 (4 GB, 36 samples, micro-batch 1).
+
+## Method
+
+Each GPU was profiled alone over micro-batch sizes. The split 156/36 was
+calculated from the profiled throughputs and set in the configuration; it does
+not change during training. Every update uses the same global sample window in
+all runs. Loss is each sample's token mean, summed and scaled by
+`world_size / 192`, so every sample has equal weight on either GPU. There is one
+all-reduce per update.
+
+## Results
+
+| Run | Wall clock | Samples/s | Final val loss |
+| --- | ---: | ---: | ---: |
+| RTX 4060 solo | 2268.730 s | 16.841 | 0.548597 |
+| RTX 2050 solo | 9761.149 s | 3.914 | 0.548548 |
+| Hetero 156/36, run 1 | 1910.651 s | 19.997 | 0.548838 |
+| Hetero 156/36, run 2 | 1914.485 s | 19.957 | 0.548821 |
+
+| Hetero run | Speedup over 4060 | Ideal | Efficiency (speedup / ideal) |
+| --- | ---: | ---: | ---: |
+| 1 | 1.1874x | 1.2324x | 96.35% |
+| 2 | 1.1850x | 1.2324x | 96.15% |
+
+Ideal = 1 + R2050 / R4060 from the solo runs. Mean hetero speedup is 1.1862x.
+All runs saw the same samples in the same order, no update was skipped, 12
+updates contained a zero-label sample, and both hetero ranks ended each run with
+identical weights (the two runs are not bit-identical to each other).
+
+## Network
+
+In hetero run 2 the link was sampled every 10 ms: each of the 199 gradient
+exchanges moved about 36.86 MB each way in a median 413 ms, peaking at 984 Mbps
+(20 ms window) and averaging about 713 Mbps over the transfer. Gradient exchange
+occupied 4.3% of the run.
+
+## Hardware behaviour
+
+- The 2050 was at its software power cap in about 96% of hetero samples and
+  99.6% of solo samples; the 4060 never hit a cap.
+- Memory clocks were constant (4060 8001 MHz, 2050 6001 MHz).
+- The 4060 laptop's CPU averaged about 86 C and reached 97-98 C.
+
+## Limitations
+
+- Two hetero runs and one of each solo run; no variance or significance claim.
+- The 10 ms sampler ran only in hetero run 2.
+- The 2050 used micro-batch 1; the profile showed it faster at 2 and 4, under a
+  higher power limit.
+- `comm_ms` (about 517 ms per update on rank 0) overlaps the last backward pass
+  and is not the added cost or the time on the wire.
+- The hetero 2050's PyTorch peak VRAM was not saved.
+- Results apply to this model, adapter size, split, laptops and link only.
+
+Full tables: [`logs/analysis/a192/summary_a192.md`](logs/analysis/a192/summary_a192.md).
+
+---
+
+# Part 2: Earlier campaign, two GTX 1650 laptops
+
+The artifact paths in this part refer to that campaign. Those files are no
+longer under `logs/`; they are kept locally in untracked `logs_*_campaign/`
+folders.
 
 **Model:** `Qwen/Qwen2.5-0.5B` base
 **Method:** fp16 LoRA, rank 16, alpha 32, dropout 0.05

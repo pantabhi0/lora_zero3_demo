@@ -1,7 +1,10 @@
 # HeteroTrain Technical Documentation
 
-This document explains current source behavior and the completed academic
-campaign. It supersedes descriptions of the historical `baseline` and
+This document explains current source behavior and the completed campaigns.
+The current one is the RTX 4060 + RTX 2050 static split (`a192`): see sections
+2.5 and 11, and `docs/latex/profiler_scheduler.pdf` for the algorithms. The
+material on the four tags below describes the earlier GTX 1650 campaign, whose
+artifacts are now kept locally in untracked `logs_*_campaign/` folders. It supersedes descriptions of the historical `baseline` and
 `default` runs. Academic analysis uses only:
 
 ```text
@@ -11,7 +14,7 @@ baseline_long
 2node_long
 ```
 
-The current demo campaign (2026-12-21) re-ran only the 1k pair bare-metal
+The GTX 1650 demo campaign (2026-12-21) re-ran only the 1k pair bare-metal
 (`baseline_1k`, `2node_1k`) with the 1 Hz system sampler and networking
 evidence. The previous four-run campaign (including `baseline_long` and
 `2node_long`) is archived under `logs_prev_campaign/` and was not re-run;
@@ -199,6 +202,15 @@ run end it is rewritten with both ranks' loss totals. Timing CSVs add
 unwrapped model, since ranks run different batch counts. The pilot gate and
 speedup definitions are in the hetero spec under `docs/superpowers/specs/`;
 `src/pilot_report.py` computes them.
+
+`src/profile_gpus.py` profiles one GPU: it doubles the micro-batch until
+out-of-memory, binary-searches the largest size that fits, and records
+throughput and telemetry (`logs/profile/`). The split is chosen from those
+results by hand; the code does not compute it.
+
+`logs_netprobe/sample_nic.py IFACE OUT.csv [SECONDS]` reads the interface byte
+counters about every 10 ms alongside a run. The one-second system sampler
+averages the short gradient bursts and so understates the link rate.
 
 ## 3. `src/metrics.py`
 

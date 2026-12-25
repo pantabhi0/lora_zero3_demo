@@ -136,6 +136,12 @@ for the `a192` runs.
   `logs/hetero_run2/` with 10 ms NIC samples. Regenerate with
   `uv run python -m src.analyze --scale a192` -> `logs/analysis/a192/`
   (one chart per PNG, indexed in its `README.md`).
+- Network: report burst rates from the 10 ms samples (run 2), not the ~1.1 s
+  sampler. Sampler: `logs_netprobe/sample_nic.py`.
+- `logs/` holds only a192 artifacts and `profile/`; older runs are in
+  `logs_a64_and_earlier/` and untracked `logs_*_campaign/`. `logs/hetero_run2/`
+  is matched by `.gitignore`, so new files there need `git add -f`.
+- Algorithms: `docs/latex/profiler_scheduler.tex` (build with `pdflatex`).
 
 ## Already done (user) — do NOT duplicate
 - Ubuntu 26.04 + NVIDIA driver installed+verified on both (nvidia-smi).

@@ -1,17 +1,57 @@
 # HeteroTrain
 
 Two-node fp16 LoRA fine-tuning of `Qwen/Qwen2.5-0.5B` over direct gigabit
-Ethernet. One GTX 1650 is compared with two GTX 1650 laptops using plain
-PyTorch DDP.
+Ethernet with plain PyTorch DDP. The current campaign uses two *mismatched*
+laptop GPUs (RTX 4060 + RTX 2050) with a static, profile-guided sample split.
+An earlier campaign compared one and two GTX 1650 laptops.
 
-The repository contains the completed academic campaign (current bare-metal
-demo 1k pair plus the archived long pair), static figures, WebUI, inference
-page, Docker image workflow, and measured report.
+## Current Results: RTX 4060 + RTX 2050 (2026-12-25)
 
-## Academic Results
+Qwen2.5-0.5B base, fp16 LoRA, CodeAlpaca-20k (19104 training samples, 2 epochs,
+38208 samples), 192 samples per update, 199 updates, bare metal, direct gigabit
+Ethernet. Rank 0 is an RTX 4060 laptop GPU (8 GB, 156 samples per update,
+micro-batch 4); rank 1 is an RTX 2050 (4 GB, 36 samples, micro-batch 1).
+
+| Run | Wall clock | Samples/s | Final val loss |
+| --- | ---: | ---: | ---: |
+| RTX 4060 solo | 2268.730 s | 16.841 | 0.548597 |
+| RTX 2050 solo | 9761.149 s | 3.914 | 0.548548 |
+| Hetero 156/36, run 1 | 1910.651 s | 19.997 | 0.548838 |
+| Hetero 156/36, run 2 | 1914.485 s | 19.957 | 0.548821 |
+
+| Hetero run | Speedup over 4060 | Ideal | Efficiency (speedup / ideal) |
+| --- | ---: | ---: | ---: |
+| 1 | 1.1874x | 1.2324x | 96.35% |
+| 2 | 1.1850x | 1.2324x | 96.15% |
+
+One run per solo configuration and two hetero runs; both speedups use the same
+4060 solo run. In hetero run 2 the link was sampled every 10 ms: each of the 199 gradient
+exchanges moved about 36.86 MB each way in a median 413 ms, peaking at 984 Mbps
+(20 ms window) and averaging about 713 Mbps over the transfer. Gradient exchange
+occupied 4.3% of the run.
+
+- Full report: [`report.md`](report.md)
+- Tables, one-chart-per-image figures and captions:
+  [`logs/analysis/a192/`](logs/analysis/a192/README.md)
+- Profiler and scheduler algorithms:
+  [`docs/latex/profiler_scheduler.pdf`](docs/latex/profiler_scheduler.pdf)
+
+```bash
+uv run python -m src.analyze --scale a192          # regenerate tables and figures
+uv run python -m src.profile_gpus                  # micro-batch profile, per machine
+# hetero run: same commit on both nodes, start rank 1 first
+uv run python -m src.train_lora --config configs/resolved/2node_long_4060_2050_a192.yaml --distributed
+```
+
+Existing run CSVs are never overwritten; move them aside before repeating a run.
+
+## Earlier Results: GTX 1650 Pair
+
+The results below, and the GTX 1650 run tags and commands further down, belong
+to that campaign. Its artifacts are no longer under `logs/`; they are kept locally in untracked `logs_*_campaign/` folders.
 
 Academic conclusions use exactly these four tags. Historical `baseline` and
-`default` artifacts are excluded. Headline numbers below are the current
+`default` artifacts are excluded. Headline numbers below are from the GTX 1650
 demo campaign (1k pair, bare-metal, 1 Hz system sampler). The previous
 four-run campaign, including the long pair, is archived under
 `logs_prev_campaign/` and was not re-run.
@@ -84,7 +124,10 @@ src/webui.py                    WebUI entrypoint
 src/web/                        WebUI inference/backend/static assets
 src/tui.py                      terminal fallback
 src/infer.py                    standalone inference REPL
-logs/                           run artifacts and generated analysis
+logs/                           current (a192) run artifacts and analysis
+logs_netprobe/                  10 ms link measurement scripts and samples
+logs_a64_and_earlier/           archived runs (adapters kept locally only)
+docs/latex/                     profiler and scheduler algorithms
 hf_cache/                       local Hugging Face cache
 report.md                       final academic evaluation
 documentation.md                technical deep dive
@@ -92,7 +135,8 @@ documentation.md                technical deep dive
 
 ## Requirements
 
-- Two Ubuntu machines, each with one GTX 1650 4 GB GPU.
+- Two Ubuntu machines, each with one NVIDIA GPU (GTX 1650 pair in the earlier
+  campaign; RTX 4060 + RTX 2050 in the current one).
 - NVIDIA driver working on both machines: `nvidia-smi` succeeds.
 - Native Docker Engine, not Docker Desktop.
 - NVIDIA Container Toolkit registered with Docker.
@@ -393,9 +437,9 @@ uv run python -m src.analyze --scale long
 uv run python -m src.analyze --scale all
 ```
 
-The current `logs/` contains only the demo 1k pair, so `logs/analysis/`
-currently has only `1k/`; the historical long figures are archived under
-`logs_prev_campaign/analysis/long/`. Generated outputs include:
+The current `logs/` holds only the a192 runs, so `--scale 1k` and `long` apply
+only after restoring those artifacts; use `--scale a192` otherwise. The 1k
+scale generates:
 
 ```text
 logs/analysis/1k/loss_tokens_1k.png

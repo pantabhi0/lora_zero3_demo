@@ -1,5 +1,9 @@
 # HeteroTrain Demo: 2-Node LoRA Fine-Tuning Speedup over Gigabit (2× GTX 1650 Laptops)
 
+> This plan covers the original two-GTX-1650 demo. The later RTX 4060 + RTX 2050
+> work is described in `docs/superpowers/specs/2026-12-25-hetero-static-scheduler-design.md`
+> and `report.md` Part 1.
+
 ## Goal
 
 Fine-tune the same small model with LoRA in two configurations — (a) a
