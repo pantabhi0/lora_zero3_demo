@@ -1,0 +1,35 @@
+[rank 0] resolved config sha256: 2b7373e8d54ef900d943557d979fa4247b6876ccfeb9fb186b14d46177cd9f81
+[rank 0] config: budget=38208 samples, updates=199, split=[192], micro_batch=[4], val_split=[100], world=1
+Using the latest cached version of the dataset since sahil2801/CodeAlpaca-20k couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'default' at /home/prashiddha/.cache/huggingface/datasets/sahil2801___code_alpaca-20k/default/0.0.0/152bb5e9a29651266b018106053980070a0521a1 (last modified on Fri Dec 25 11:57:04 2026).
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+Loading weights:   0%|          | 0/290 [00:00<?, ?it/s]Loading weights: 100%|██████████| 290/290 [00:00<00:00, 5805.87it/s]
+[rank 0] trainable LoRA params: 8798208
+/home/prashiddha/lora_zero3_demo/src/train_lora.py:525: FutureWarning: `torch.cuda.amp.GradScaler(args...)` is deprecated. Please use `torch.amp.GradScaler('cuda', args...)` instead.
+  scaler = torch.cuda.amp.GradScaler(enabled=True) if cfg["model"].get("fp16", True) else None
+[rank 0] step 1: loss=0.8550 samples=192/38208
+[rank 0] step 10: loss=0.6141 samples=1920/38208
+[rank 0] step 20: loss=0.5715 samples=3840/38208
+[rank 0] step 30: loss=0.5698 samples=5760/38208
+[rank 0] step 40: loss=0.5924 samples=7680/38208
+[rank 0] step 50: loss=0.5956 samples=9600/38208
+[rank 0] step 60: loss=0.5783 samples=11520/38208
+[rank 0] step 70: loss=0.6518 samples=13440/38208
+[rank 0] step 80: loss=0.5868 samples=15360/38208
+[rank 0] step 90: loss=0.6097 samples=17280/38208
+[rank 0] step 100: loss=0.5748 samples=19200/38208
+[rank 0] step 110: loss=0.5434 samples=21120/38208
+[rank 0] step 120: loss=0.5464 samples=23040/38208
+[rank 0] step 130: loss=0.5170 samples=24960/38208
+[rank 0] step 140: loss=0.5555 samples=26880/38208
+[rank 0] step 150: loss=0.5792 samples=28800/38208
+[rank 0] step 160: loss=0.5550 samples=30720/38208
+[rank 0] step 170: loss=0.5698 samples=32640/38208
+[rank 0] step 180: loss=0.5416 samples=34560/38208
+[rank 0] step 190: loss=0.5582 samples=36480/38208
+/home/prashiddha/lora_zero3_demo/.venv/lib/python3.14/site-packages/peft/utils/save_and_load.py:438: UserWarning: Could not find a config file in Qwen/Qwen2.5-0.5B - will assume that the vocabulary was not modified.
+  warnings.warn(
+[rank 0] adapter saved to logs/baseline_long_4060_a192/adapter
+[rank 0] done: 199 updates, 2268.73s wall, 16.84 samples/s, compute=2239270ms comm=0ms comm%=0.0
+[rank 0] loss criterion: MET (first20=0.6663 last20=0.5362, final=0.5232)
+[rank 0] final trainable weights sha256: 60f46f8705fd7faf4de4ced6ba77454d6412868e28c2a363f1cbaece6e773b16

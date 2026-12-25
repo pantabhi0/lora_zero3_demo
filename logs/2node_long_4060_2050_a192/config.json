@@ -1,0 +1,49 @@
+{
+  "dataset": {
+    "name": "sahil2801/CodeAlpaca-20k",
+    "seed": 42,
+    "subset_size": 19104,
+    "validation_size": 100
+  },
+  "logging": {
+    "output_dir": "logs",
+    "run_tag": "2node_long_4060_2050_a192"
+  },
+  "lora": {
+    "alpha": 32,
+    "dropout": 0.05,
+    "r": 16,
+    "target_modules": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "o_proj",
+      "gate_proj",
+      "up_proj",
+      "down_proj"
+    ]
+  },
+  "model": {
+    "fp16": true,
+    "gradient_checkpointing": true,
+    "name": "Qwen/Qwen2.5-0.5B"
+  },
+  "training": {
+    "batch_size": 1,
+    "learning_rate": 0.0001,
+    "micro_batch": [
+      4,
+      1
+    ],
+    "num_epochs": 2,
+    "seq_length": 256,
+    "split": [
+      156,
+      36
+    ],
+    "val_split": [
+      81,
+      19
+    ]
+  }
+}

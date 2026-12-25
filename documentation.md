@@ -817,6 +817,23 @@ demo rerun.
 These results apply only to this model, LoRA payload, hardware, network,
 software environment, and two-node topology.
 
+### RTX 4060 + RTX 2050 (`a192`, 2026-12-25)
+
+Regenerate with `uv run python -m src.analyze --scale a192`; tables, plots and
+caveats are in `logs/analysis/a192/`. One run per configuration.
+
+| Run | Wall s | Samples/s | Val loss |
+| --- | ---: | ---: | ---: |
+| 4060 solo | 2268.730 | 16.841 | 0.548597 |
+| 2050 solo | 9761.149 | 3.914 | 0.548548 |
+| hetero 156/36 | 1910.651 | 19.997 | 0.548838 |
+
+Speedup over the 4060 solo is 1.1874x against an ideal of 1.2324x
+(`1 + R2050/R4060`), so efficiency is 96.35% (speedup / ideal). No update was
+skipped. All runs saw the same samples in the same order, and both hetero ranks
+ended with identical weights. `comm_ms` overlaps the last backward pass and
+`compute_ms` is logged net of it, so do not read `comm_ms` as pure added cost.
+
 ## 12. Final Checks
 
 ```bash

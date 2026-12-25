@@ -129,6 +129,10 @@ for the `a192` runs.
 - Gate: pilot speedup with evaluation >= 1.12x, not rounded; otherwise stop.
   Ask before pilots and again before full runs.
 - Never overwrite run logs; no revert or branch switch without consent.
+- Full runs DONE (2026-12-25, one run each): 4060 solo 2268.730 s, 2050 solo
+  9761.149 s, hetero 1910.651 s; speedup 1.1874x, ideal 1.2324x, efficiency
+  96.35% (speedup / ideal, never speedup / 2). Regenerate with
+  `uv run python -m src.analyze --scale a192` -> `logs/analysis/a192/`.
 
 ## Already done (user) — do NOT duplicate
 - Ubuntu 26.04 + NVIDIA driver installed+verified on both (nvidia-smi).

@@ -1111,8 +1111,12 @@ def run_a64(out: Path) -> bool:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scale", choices=["1k", "long", "a64", "all"], required=True)
+    parser.add_argument("--scale", choices=["1k", "long", "a64", "a192", "all"], required=True)
     args = parser.parse_args()
+    if args.scale == "a192":
+        from src import analyze_a192
+        analyze_a192.run()
+        return
     scales = CAMPAIGNS if args.scale == "all" else (
         {args.scale: CAMPAIGNS[args.scale]} if args.scale != "a64" else {})
     if args.scale in ("a64", "all"):
