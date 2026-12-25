@@ -116,6 +116,20 @@ guaranteed speedup (no Tensor Cores on GTX 1650; FP16 ≈ FP32 rate).
   - Academic conclusions use only the four tags. Static figures live under
     `logs/analysis/1k/`; final measured report is `report.md`.
 
+## Heterogeneous campaign: RTX 4060 + RTX 2050 (current)
+This section overrides older GTX 1650, four-tag, IP and NaN-step statements
+for the `a192` runs.
+- Spec: `docs/superpowers/specs/2026-12-25-hetero-static-scheduler-design.md`.
+- rank0 `prashiddha@192.168.1.150` (wired 192.168.50.2, `enp12s0`); rank1
+  `rakesh@192.168.1.151` (wired 192.168.50.3, `enp43s0`). Bare metal, no Docker.
+- 192 samples/update, 199 updates, split 156/36, micro-batch 4/1, val 81/19.
+- New per-sample loss (zero-label samples give zero loss, no NaN). Any NaN
+  loss in an `a192` run is unexpected: stop and inspect. The "keep `818d70f`
+  training code" rule applies only to reproducing a64 runs.
+- Gate: pilot speedup with evaluation >= 1.12x, not rounded; otherwise stop.
+  Ask before pilots and again before full runs.
+- Never overwrite run logs; no revert or branch switch without consent.
+
 ## Already done (user) — do NOT duplicate
 - Ubuntu 26.04 + NVIDIA driver installed+verified on both (nvidia-smi).
   No driver-install steps. Physical gigabit link wired; static IPs +

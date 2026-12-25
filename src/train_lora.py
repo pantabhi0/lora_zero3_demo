@@ -27,6 +27,7 @@ import random
 import sys
 import time
 from pathlib import Path
+from typing import Sequence
 
 import numpy as np
 import torch
@@ -35,8 +36,9 @@ import yaml
 from datasets import load_dataset
 from peft import LoraConfig, get_peft_model
 from torch import nn
+import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from src.metrics import (
@@ -47,6 +49,7 @@ from src.metrics import (
     collect_git_info,
     collect_library_versions,
     collect_link_facts,
+    collect_power_mode,
     system_csv_path,
     TimingCollector,
     ValidationCSV,
@@ -75,6 +78,8 @@ ACADEMIC_TAGS = {
     "2node_long_4060_2050",
     "baseline_long_4060_a64", "baseline_long_2050_a64",
     "2node_long_4060_2050_a64",
+    "baseline_long_4060_a192", "baseline_long_2050_a192",
+    "2node_long_4060_2050_a192",
 }
 
 
@@ -96,16 +101,22 @@ def validate_run_policy(run_tag: str, output_dir: str,
         )
 
 
+def static_global_indices(subset_size: int, total_per_update: int, step: int) -> list[int]:
+    """Global sample indices consumed by update `step`, identical on every rank.
+
+    Update `step` consumes the contiguous global window
+    [step*total_per_update, (step+1)*total_per_update) wrapped around the
+    shuffled subset, so solo and hetero runs see the same samples in the same
+    order, including across the epoch boundary.
+    """
+    start = (step * total_per_update) % subset_size
+    return [(start + i) % subset_size for i in range(total_per_update)]
+
+
 def _update_tokens(token_counts: list[int], subset_size: int,
-                   world_size: int, step: int, local_count: int) -> int:
-    """Global tokens for one update; matches DataLoader epoch wrap-around."""
-    local_start = step * local_count
-    return sum(
-        token_counts[((local_start + local_pos) * world_size + other_rank)
-                     % subset_size]
-        for local_pos in range(local_count)
-        for other_rank in range(world_size)
-    )
+                   total_per_update: int, step: int) -> int:
+    """Global tokens seen for one update (same value on every rank)."""
+    return sum(token_counts[i] for i in static_global_indices(subset_size, total_per_update, step))
 
 
 def parse_args() -> argparse.Namespace:
@@ -226,12 +237,69 @@ def build_datasets(cfg: dict, tokenizer):
             _tokenize_dataset(val_raw, tokenizer, seq_length))
 
 
-def partition_dataset(ds: Dataset, rank: int, world_size: int) -> Dataset:
-    """Split already-shuffled training rows without DistributedSampler padding."""
-    if world_size == 1:
-        return ds
-    indices = list(range(rank, len(ds), world_size))
-    return torch.utils.data.Subset(ds, indices)
+def resolve_split(tcfg: dict, world_size: int, batch_size: int,
+                  accum: int | None) -> tuple[list[int], list[int]]:
+    """Per-rank (samples per update, micro-batch size).
+
+    Configs with `split`/`micro_batch` use them; older configs get equal shares
+    of batch_size * accum.
+    """
+    if "split" in tcfg:
+        split, micro = list(tcfg["split"]), list(tcfg["micro_batch"])
+    else:
+        split = [batch_size * accum] * world_size
+        micro = [batch_size] * world_size
+    if len(split) != world_size or len(micro) != world_size:
+        raise SystemExit(f"split {split} / micro_batch {micro} must have "
+                         f"one entry per rank (world={world_size})")
+    if any(m <= 0 or n <= 0 or n % m for n, m in zip(split, micro)):
+        raise SystemExit(f"each share in {split} must be a positive multiple "
+                         f"of its micro-batch {micro}")
+    return split, micro
+
+
+def rank_indices(subset_size: int, split: Sequence[int], rank: int,
+                 updates: int) -> list[int]:
+    """All sample indices one rank consumes, in order, for the whole run."""
+    total, offset = sum(split), sum(split[:rank])
+    out: list[int] = []
+    for step in range(updates):
+        window = static_global_indices(subset_size, total, step)
+        out.extend(window[offset:offset + split[rank]])
+    return out
+
+
+def val_indices(size: int, val_split: Sequence[int] | None, rank: int,
+                world_size: int) -> list[int]:
+    """Validation rows for one rank: contiguous `val_split`, else striding."""
+    if val_split is None:
+        return list(range(rank, size, world_size))
+    if len(val_split) != world_size or sum(val_split) != size:
+        raise SystemExit(f"val_split {list(val_split)} must have {world_size} "
+                         f"entries summing to {size}")
+    start = sum(val_split[:rank])
+    return list(range(start, start + val_split[rank]))
+
+
+def per_sample_loss(logits, labels) -> tuple[torch.Tensor, torch.Tensor]:
+    """Token-mean loss per sample and its label count (0 loss if no labels)."""
+    shifted = F.pad(labels, (0, 1), value=-100)[..., 1:]
+    token_loss = F.cross_entropy(
+        logits.float().view(-1, logits.size(-1)), shifted.reshape(-1),
+        ignore_index=-100, reduction="none",
+    ).view(labels.size(0), -1)
+    counts = shifted.ne(-100).sum(1)
+    return token_loss.sum(1) / counts.clamp_min(1), counts
+
+
+def micro_loss(per_sample: torch.Tensor, world_size: int, total: int) -> torch.Tensor:
+    """Scaled so DDP's gradient average weights all `total` samples equally."""
+    return per_sample.sum() * world_size / total
+
+
+def merge_loss_stats(per_rank: list[list[tuple]]) -> list[tuple]:
+    """Sum (loss_sum, valid, zero) per update over ranks."""
+    return [tuple(map(sum, zip(*step))) for step in zip(*per_rank)]
 
 
 def write_validation_row(path: Path, row: dict) -> None:
@@ -239,6 +307,7 @@ def write_validation_row(path: Path, row: dict) -> None:
     with open(path, "a", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=[
             "step", "tokens_seen", "val_loss", "val_perplexity", "eval_ms",
+            "elapsed_s",
         ])
         if not exists:
             writer.writeheader()
@@ -343,17 +412,18 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
     subset_size = args.subset_size or dcfg["subset_size"]
     num_epochs = args.epochs or tcfg["num_epochs"]
     batch_size = args.batch_size or tcfg["batch_size"]
-    accum = args.grad_accumulation_steps or tcfg["grad_accumulation_steps"]
+    accum = args.grad_accumulation_steps or tcfg.get("grad_accumulation_steps")
     seq_length = args.seq_length or tcfg["seq_length"]
     learning_rate = args.learning_rate or tcfg["learning_rate"]
     cfg["dataset"]["subset_size"] = subset_size
     cfg["training"].update({
         "batch_size": batch_size,
-        "grad_accumulation_steps": accum,
         "seq_length": seq_length,
         "learning_rate": learning_rate,
         "num_epochs": num_epochs,
     })
+    if accum is not None:
+        cfg["training"]["grad_accumulation_steps"] = accum
     cfg["lora"].update({
         "r": args.lora_r or cfg["lora"]["r"],
         "alpha": args.lora_alpha or cfg["lora"]["alpha"],
@@ -373,17 +443,29 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
         dist.all_gather_object(hashes, config_hash)
         if len(set(hashes)) != 1:
             raise SystemExit(f"resolved config mismatch across ranks: {hashes}")
+    split, micro_sizes = resolve_split(tcfg, world_size, batch_size, accum)
+    update_samples = sum(split)
+    local_count, local_micro = split[rank], micro_sizes[rank]
+    accum = local_count // local_micro  # micro-batches per update on this rank
     budget = subset_size * num_epochs
-    update_samples = world_size * batch_size * accum
     if budget % update_samples:
         raise SystemExit(
             f"sample budget {budget} must divide evenly by global update size "
             f"{update_samples}; choose subset_size accordingly"
         )
-    log_rank(f"config: budget={budget} samples, batch={batch_size}, "
-             f"accum={accum}, world={world_size}", rank)
+    updates_total = budget // update_samples
+    if tcfg.get("max_updates"):  # pilot: first N updates of the same run
+        updates_total = min(updates_total, int(tcfg["max_updates"]))
+        budget = updates_total * update_samples
+    val_split = tcfg.get("val_split")
+    log_rank(f"config: budget={budget} samples, updates={updates_total}, "
+             f"split={split}, micro_batch={micro_sizes}, val_split={val_split}, "
+             f"world={world_size}", rank)
 
     Path(output_dir).mkdir(parents=True, exist_ok=True)
+    if not args.validate_timings and run_csv_path(output_dir, run_tag, rank).exists():
+        raise SystemExit(f"logs for {run_tag!r} rank {rank} already exist in "
+                         f"{output_dir}; use a new run_tag, never overwrite")
     active_marker = Path(output_dir) / ".training_active"
     if not args.validate_timings:
         if active_marker.exists():
@@ -397,16 +479,17 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
     ds, val_ds = build_datasets(cfg, tokenizer)
-    local_ds = partition_dataset(ds, rank, world_size)
     loader = DataLoader(
-        local_ds,
-        batch_size=batch_size,
+        torch.utils.data.Subset(
+            ds, rank_indices(len(ds), split, rank, updates_total)),
+        batch_size=local_micro,
         shuffle=False,
     )
-    local_val_ds = partition_dataset(val_ds, rank, world_size)
-    val_loader = DataLoader(local_val_ds, batch_size=1, shuffle=False)
+    val_loader = DataLoader(
+        torch.utils.data.Subset(
+            val_ds, val_indices(len(val_ds), val_split, rank, world_size)),
+        batch_size=1, shuffle=False)
     token_counts = [int(sum(row["attention_mask"])) for row in ds]
-    local_count = batch_size * accum
 
     model, _ = build_model(cfg, rank)
     torch.cuda.reset_peak_memory_stats(device)
@@ -416,7 +499,8 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
     comm_collector = TimingCollector()
     current_step = [0]
     if args.distributed:
-        ddp = DDP(model, device_ids=[0], gradient_as_bucket_view=True)
+        ddp = DDP(model, device_ids=[0], gradient_as_bucket_view=True,
+                  broadcast_buffers=False)
         ddp.register_comm_hook(None, make_timing_hook(comm_collector,
                                                       lambda: current_step[0],
                                                       world_size))
@@ -432,21 +516,26 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
 
     if args.validate_timings:
         _validate_timings(args, cfg, wrapped, optimizer, loader, device, rank,
-                          batch_size, accum, seq_length, world_size, comm_collector)
+                          local_micro, accum, seq_length, world_size, comm_collector)
         return
 
     git_info = collect_git_info()
+    power_mode = collect_power_mode()
+    versions = collect_library_versions()
     run_info = {
         "gpu_name": torch.cuda.get_device_name(0),
-        "batch_size": batch_size,
-        "accum": accum,
-        "samples_per_update_rank": batch_size * accum,
-        "samples_per_update_total": world_size * batch_size * accum,
-        "split_mode": "none" if world_size == 1 else "equal",
+        "micro_batch_size": local_micro,
+        "micro_batches": accum,
+        "samples_per_update_rank": local_count,
+        "samples_per_update_total": update_samples,
+        "split": split,
+        "micro_batch_by_rank": micro_sizes,
+        "val_split": val_split,
+        "power_mode": power_mode,
         "config_hash": config_hash,
         "git_commit": git_info["git_commit"],
         "git_dirty": git_info["git_dirty"],
-        "versions": collect_library_versions(),
+        "versions": versions,
         "driver_version": collect_driver_version(),
     }
     write_metadata(
@@ -454,7 +543,9 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
         link_facts=collect_link_facts(os.environ.get("NCCL_SOCKET_IFNAME", "")),
         run_info=run_info,
     )
-    live = LiveCSV(run_csv_path(output_dir, run_tag, rank), ["step", "loss", "samples_processed", "tokens_seen"])
+    run_columns = ["step", "loss", "samples_processed", "tokens_seen",
+                   "valid_samples", "zero_label_count", "skipped"]
+    live = LiveCSV(run_csv_path(output_dir, run_tag, rank), run_columns)
     compute_collector = TimingCollector()
     validation_path = Path(output_dir) / f"validation_{run_tag}_rank{rank}.csv"
     if rank == 0 and validation_path.exists():
@@ -470,85 +561,92 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
     system_sampler.start()
 
     wall_start = monotonic_now()
-    consumed = 0
     step = 0
-    running_loss = 0.0
     samples_processed = 0
     tokens_seen = 0
     data_ms_by_step = {}
+    wait_ms_by_step = {}
     eval_ms_by_step = {}
     update_wall_ms_by_step = {}
-    micro_batches_by_step = {}
-    samples_this_rank_by_step = {}
-    samples_total_by_step = {}
     tokens_seen_by_step = {}
-    updates_total = max(1, int(np.ceil(budget / (world_size * batch_size * accum))))
+    skipped_by_step = {}
+    loss_stats = []  # per update: (loss_sum, valid_samples, zero_label_count)
+    run_rows = []
     eval_steps = set(max(1, int(round(updates_total * frac)))
                     for frac in np.arange(0.1, 1.01, 0.1))
 
     iterator = iter(loader)
-    while consumed < budget:
+    while step < updates_total:
         update_wall_start = time.monotonic()
         current_step[0] = step
+        loss_sum, valid_samples, zero_labels = 0.0, 0, 0
+        wait_ms_by_step[step] = 0.0
         for micro in range(accum):
+            is_final = micro == accum - 1
+            if is_final and args.distributed:
+                # Time only the wait for the peer, not our own queued work.
+                torch.cuda.synchronize()
+                wait_start = time.monotonic()
+                dist.barrier()
+                wait_ms_by_step[step] = (time.monotonic() - wait_start) * 1000.0
             micro_data_start = time.monotonic()
-            try:
-                batch = next(iterator)
-            except StopIteration:
-                iterator = iter(loader)
-                batch = next(iterator)
+            batch = next(iterator)
             input_ids = batch["input_ids"].to(device)
             attn = batch["attention_mask"].to(device)
             labels = batch["labels"].to(device)
             data_ms_by_step[step] = data_ms_by_step.get(step, 0.0) + (
                 (time.monotonic() - micro_data_start) * 1000.0
             )
-            is_final = micro == accum - 1
 
             ctx = wrapped.no_sync() if (args.distributed and not is_final) else CONTEXT()
             with ctx:
                 start_e, end_e = new_cuda_events()
                 start_e.record()
+                with torch.autocast(device_type="cuda", dtype=torch.float16,
+                                    enabled=scaler is not None):
+                    out = wrapped(input_ids=input_ids, attention_mask=attn)
+                per_sample, counts = per_sample_loss(out.logits, labels)
+                loss = micro_loss(per_sample, world_size, update_samples)
                 if scaler is not None:
-                    with torch.autocast(device_type="cuda", dtype=torch.float16):
-                        out = wrapped(input_ids=input_ids, attention_mask=attn, labels=labels)
-                    loss = out.loss / accum
                     scaler.scale(loss).backward()
                 else:
-                    out = wrapped(input_ids=input_ids, attention_mask=attn, labels=labels)
-                    loss = out.loss / accum
                     loss.backward()
                 end_e.record()
                 compute_collector.record(step, start_e, end_e)
-                running_loss += float(out.loss.item())
+            valid = counts.gt(0)
+            loss_sum += float(per_sample.detach()[valid].sum().item())
+            valid_samples += int(valid.sum().item())
+            zero_labels += int((~valid).sum().item())
         if scaler is not None:
+            scale_before = scaler.get_scale()
             scaler.step(optimizer)
             scaler.update()
+            skipped_by_step[step] = int(scaler.get_scale() < scale_before)
         else:
             optimizer.step()
+            skipped_by_step[step] = 0
         optimizer.zero_grad(set_to_none=True)
 
-        samples_processed += world_size * batch_size * accum
-        consumed = min(budget, samples_processed)
-        tokens_seen += _update_tokens(
-            token_counts, subset_size, world_size, step, local_count
-        )
-        step += 1
-        micro_batches_by_step[step - 1] = accum
-        samples_this_rank_by_step[step - 1] = batch_size * accum
-        samples_total_by_step[step - 1] = world_size * batch_size * accum
-        tokens_seen_by_step[step - 1] = tokens_seen
-        step_loss = running_loss / accum
-        running_loss = 0.0
-        live.write_row({
-            "step": step,
+        samples_processed += update_samples
+        tokens_seen += _update_tokens(token_counts, subset_size, update_samples, step)
+        tokens_seen_by_step[step] = tokens_seen
+        loss_stats.append((loss_sum, valid_samples, zero_labels))
+        step_loss = loss_sum / valid_samples if valid_samples else float("nan")
+        run_rows.append({
+            "step": step + 1,
             "loss": round(step_loss, 6),
             "samples_processed": samples_processed,
             "tokens_seen": tokens_seen,
+            "valid_samples": valid_samples,
+            "zero_label_count": zero_labels,
+            "skipped": skipped_by_step[step],
         })
-        if step in eval_steps or consumed >= budget:
+        live.write_row(run_rows[-1])
+        step += 1
+        if step in eval_steps or step == updates_total:
+            # Unwrapped model: ranks evaluate different numbers of batches.
             val_loss, val_ppl, eval_ms = evaluate(
-                wrapped, val_loader, device, rank, world_size, step, tokens_seen
+                model, val_loader, device, rank, world_size, step, tokens_seen
             )
             eval_ms_by_step[step - 1] = eval_ms
             if rank == 0:
@@ -558,6 +656,7 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
                     "val_loss": round(val_loss, 6),
                     "val_perplexity": round(val_ppl, 6) if np.isfinite(val_ppl) else "inf",
                     "eval_ms": round(eval_ms, 3),
+                    "elapsed_s": round(monotonic_now() - wall_start, 3),
                 })
             if args.distributed:
                 dist.barrier()
@@ -570,6 +669,19 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
     live.close()
     gpu_sampler.stop()
     system_sampler.stop()
+
+    # Logged loss and zero-label counts cover both ranks (gathered once, after
+    # timing ends; the live CSV held this rank's share only).
+    if args.distributed:
+        gathered = [None] * world_size
+        dist.all_gather_object(gathered, loss_stats)
+        loss_stats = merge_loss_stats(gathered)
+    final = LiveCSV(run_csv_path(output_dir, run_tag, rank), run_columns)
+    for row, (loss_sum, valid_samples, zero_labels) in zip(run_rows, loss_stats):
+        row.update(loss=round(loss_sum / valid_samples, 6) if valid_samples else "nan",
+                   valid_samples=valid_samples, zero_label_count=zero_labels)
+        final.write_row(row)
+    final.close()
 
     if rank == 0:
         adapter_dir = Path(output_dir) / run_tag / "adapter"
@@ -584,25 +696,28 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
         for st in sorted(set(compute_ms_by_step) | set(comm_ms_by_step))
     }
     other_ms_by_step = {
-        st: max(0.0, update_wall_ms_by_step.get(st, 0.0)
+        st: max(0.0, update_wall_ms_by_step[st]
                 - compute_clean.get(st, 0.0)
                 - comm_ms_by_step.get(st, 0.0)
                 - data_ms_by_step.get(st, 0.0)
+                - wait_ms_by_step.get(st, 0.0)
                 - eval_ms_by_step.get(st, 0.0))
         for st in update_wall_ms_by_step
     }
-    wait_by_step = (
-        {st: 0.0 for st in update_wall_ms_by_step} if world_size == 1 else None
-    )
-    timing_path = write_timing_csv(
+    steps = range(step)
+    write_timing_csv(
         output_dir, run_tag, rank,
         compute_clean, comm_ms_by_step, data_ms_by_step,
         eval_ms_by_step, other_ms_by_step,
-        micro_batches=micro_batches_by_step,
-        samples_this_rank=samples_this_rank_by_step,
-        samples_total=samples_total_by_step,
+        micro_batches={st: accum for st in steps},
+        samples_this_rank={st: local_count for st in steps},
+        samples_total={st: update_samples for st in steps},
         tokens_seen=tokens_seen_by_step,
-        wait_ms=wait_by_step,
+        wait_ms=wait_ms_by_step,
+        micro_batch_size={st: local_micro for st in steps},
+        skipped=skipped_by_step,
+        zero_label_count={st: loss_stats[st][2] for st in steps},
+        update_ms=update_wall_ms_by_step,
     )
 
     losses = load_losses(run_csv_path(output_dir, run_tag, rank))
@@ -612,7 +727,9 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
     tot_comm = sum(comm_ms_by_step.values())
     tot_data = sum(data_ms_by_step.values())
     tot_eval = sum(eval_ms_by_step.values())
-    other_ms = max(0.0, wall_s * 1000.0 - tot_compute - tot_comm - tot_data - tot_eval)
+    tot_wait = sum(wait_ms_by_step.values())
+    other_ms = max(0.0, wall_s * 1000.0 - tot_compute - tot_comm - tot_data
+                   - tot_wait - tot_eval)
     trainable_bytes = sum(
         p.numel() * p.element_size() for p in wrapped.parameters() if p.requires_grad
     )
@@ -627,7 +744,7 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
         if rows:
             final_val_loss = float(rows[-1]["val_loss"])
             final_val_ppl = float(rows[-1]["val_perplexity"])
-    frac_done = consumed / budget if budget > 0 else 0.0
+    frac_done = 1.0
 
     log_rank(f"done: {step} updates, {wall_s:.2f}s wall, "
              f"{samples_per_sec(budget, wall_s):.2f} samples/s, "
@@ -665,6 +782,15 @@ def train(args: argparse.Namespace, cfg: dict) -> None:
             "bandwidth_utilization_pct": round(effective_bw / 125.0 * 100.0, 3),
             "final_val_loss": final_val_loss,
             "final_val_perplexity": final_val_ppl,
+            "gpu_name": run_info["gpu_name"],
+            "split": "/".join(map(str, split)),
+            "micro_batch_size": "/".join(map(str, micro_sizes)),
+            "micro_batches": "/".join(str(n // m) for n, m in zip(split, micro_sizes)),
+            "config_hash": config_hash,
+            "git_commit": git_info["git_commit"],
+            "power_mode": power_mode,
+            "versions": json.dumps(versions, sort_keys=True),
+            "skipped_updates": sum(skipped_by_step.values()),
         }, summary_path=summary_path)
         # Academic pair comparisons happen in offline analysis after both
         # campaign runs exist. Never compare against historical run_*.csv.

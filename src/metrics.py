@@ -31,7 +31,8 @@ RUN_COLUMNS = ["step", "loss", "samples_processed"]
 TIMING_COLUMNS = [
     "step", "compute_ms", "comm_ms", "data_ms", "eval_ms", "other_ms",
     "rank", "micro_batches", "samples_this_rank", "samples_total",
-    "tokens_seen", "wait_ms",
+    "tokens_seen", "wait_ms", "samples", "micro_batch_size", "skipped",
+    "zero_label_count", "update_ms",
 ]
 SUMMARY_COLUMNS = [
     "run_tag",
@@ -59,6 +60,15 @@ SUMMARY_COLUMNS = [
     "bandwidth_utilization_pct",
     "final_val_loss",
     "final_val_perplexity",
+    "gpu_name",
+    "split",
+    "micro_batch_size",
+    "micro_batches",
+    "config_hash",
+    "git_commit",
+    "power_mode",
+    "versions",
+    "skipped_updates",
 ]
 
 
@@ -642,6 +652,11 @@ def write_timing_csv(
     samples_total: Optional[Dict[int, int]] = None,
     tokens_seen: Optional[Dict[int, int]] = None,
     wait_ms: Optional[Dict[int, float]] = None,
+    samples: Optional[Dict[int, int]] = None,
+    micro_batch_size: Optional[Dict[int, int]] = None,
+    skipped: Optional[Dict[int, int]] = None,
+    zero_label_count: Optional[Dict[int, int]] = None,
+    update_ms: Optional[Dict[int, float]] = None,
 ) -> Path:
     path = timing_csv_path(output_dir, run_tag, rank)
     with open(path, "w", newline="") as fh:
@@ -665,6 +680,12 @@ def write_timing_csv(
                     "samples_total": (samples_total or {}).get(step, ""),
                     "tokens_seen": (tokens_seen or {}).get(step, ""),
                     "wait_ms": wait_value,
+                    "samples": (samples or samples_this_rank or {}).get(step, ""),
+                    "micro_batch_size": (micro_batch_size or {}).get(step, ""),
+                    "skipped": (skipped or {}).get(step, ""),
+                    "zero_label_count": (zero_label_count or {}).get(step, ""),
+                    "update_ms": (round(update_ms[step], 3)
+                                  if update_ms and step in update_ms else ""),
                 }
             )
     return path
@@ -676,13 +697,22 @@ def write_summary_csv(
     summary_path: Optional[Path] = None,
 ) -> Path:
     path = summary_path or Path(output_dir) / "academic_summary.csv"
-    header = SUMMARY_COLUMNS
-    file_exists = path.exists()
-    with open(path, "a", newline="") as fh:
+    existing_header: List[str] = []
+    existing_rows: List[Dict[str, object]] = []
+    if path.exists():
+        with open(path, newline="", encoding="utf-8") as fh:
+            reader = csv.DictReader(fh)
+            existing_header = list(reader.fieldnames or [])
+            existing_rows = list(reader)
+    header = existing_header + [c for c in SUMMARY_COLUMNS if c not in existing_header]
+    tmp = path.with_name(path.name + ".tmp")  # never truncate old rows in place
+    with open(tmp, "w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=header)
-        if not file_exists:
-            writer.writeheader()
+        writer.writeheader()
+        for old in existing_rows:
+            writer.writerow({k: old.get(k, "") for k in header})
         writer.writerow({k: row.get(k, "") for k in header})
+    os.replace(tmp, path)
     return path
 
 
@@ -713,6 +743,28 @@ def collect_driver_version() -> str:
         return ""
     lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     return lines[0] if lines else ""
+
+
+def collect_power_mode() -> str:
+    """Best-effort host power mode; blank when unavailable."""
+    for command, path in (
+        (["powerprofilesctl", "get"], None),
+        (None, "/sys/firmware/acpi/platform_profile"),
+        (None, "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
+    ):
+        try:
+            if command is not None:
+                result = subprocess.run(
+                    command, check=True, capture_output=True, text=True, timeout=5
+                )
+                value = result.stdout.strip()
+            else:
+                value = Path(path).read_text().strip()
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if value:
+            return value
+    return ""
 
 
 def collect_git_info() -> Dict[str, object]:

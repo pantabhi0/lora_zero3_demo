@@ -177,6 +177,29 @@ and rounded to a value divisible by both global update sizes. No fifth
 calibration run was performed. The demo campaign re-ran only the 1k pair; the
 long runs are archived under `logs_prev_campaign/`.
 
+### 2.5 Heterogeneous static split (`a192`, RTX 4060 + RTX 2050)
+
+Sections 2.1-2.4 describe the earlier equal-share runs. For `a192` configs:
+
+| Config key | Meaning |
+| --- | --- |
+| `training.split` | samples per update by rank, `[156, 36]` |
+| `training.micro_batch` | micro-batch by rank, `[4, 1]` |
+| `training.val_split` | validation rows by rank, `[81, 19]` |
+| `training.max_updates` | pilot only: stop after N updates |
+
+Configs without `split` get equal contiguous shares of `batch_size * accum`
+(older 2-node runs used strided shards). Update k uses samples
+`[192k, 192k+192)` modulo the subset in every run. Loss is each sample's token
+mean, summed and scaled by `world_size / 192`; a zero-label sample contributes
+nothing. The run CSV adds `valid_samples`, `zero_label_count`, `skipped`; at
+run end it is rewritten with both ranks' loss totals. Timing CSVs add
+`zero_label_count` and `update_ms`, and fill `wait_ms`; validation CSVs add
+`elapsed_s`. DDP uses `broadcast_buffers=False` and evaluation runs on the
+unwrapped model, since ranks run different batch counts. The pilot gate and
+speedup definitions are in the hetero spec under `docs/superpowers/specs/`;
+`src/pilot_report.py` computes them.
+
 ## 3. `src/metrics.py`
 
 ### 3.1 Existing CUDA timing
