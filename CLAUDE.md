@@ -257,8 +257,9 @@ runs; see the hetero section of `AGENTS.md` for nodes and rules. Solo 4060
 1.1874x and 1.1850x against an ideal of 1.2324x. Report both hetero runs.
 Results: `logs/analysis/a192/`, `report.md` Part 1.
 
-The rest of this section is the earlier GTX 1650 campaign, whose artifacts are
-now kept locally in untracked `logs_*_campaign/` folders.
+The rest of this section is the earlier GTX 1650 campaign. Its 1k artifacts are
+in `logs_gtx1650_campaign/` (tracked except the pcap); other `logs_*_campaign/`
+folders are local and untracked.
 
 
 Phases 0–6 PASS (network, bare-metal + dockerized hello, baseline, 2-node,

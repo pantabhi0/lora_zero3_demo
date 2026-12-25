@@ -48,7 +48,10 @@ Existing run CSVs are never overwritten; move them aside before repeating a run.
 ## Earlier Results: GTX 1650 Pair
 
 The results below, and the GTX 1650 run tags and commands further down, belong
-to that campaign. Its artifacts are no longer under `logs/`; they are kept locally in untracked `logs_*_campaign/` folders.
+to that campaign. Its artifacts are no longer under
+`logs/`. The 1k pair is in `logs_gtx1650_campaign/` (its packet capture is kept
+local only); other `logs_*_campaign/` folders, including the long pair, are local
+and untracked.
 
 Academic conclusions use exactly these four tags. Historical `baseline` and
 `default` artifacts are excluded. Headline numbers below are from the GTX 1650

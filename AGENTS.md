@@ -139,7 +139,8 @@ for the `a192` runs.
 - Network: report burst rates from the 10 ms samples (run 2), not the ~1.1 s
   sampler. Sampler: `logs_netprobe/sample_nic.py`.
 - `logs/` holds only a192 artifacts and `profile/`; older runs are in
-  `logs_a64_and_earlier/` and untracked `logs_*_campaign/`. `logs/hetero_run2/`
+  `logs_a64_and_earlier/`, `logs_gtx1650_campaign/` (1k pair, tracked except
+  its pcap) and other untracked `logs_*_campaign/`. `logs/hetero_run2/`
   is matched by `.gitignore`, so new files there need `git add -f`.
 - Algorithms: `docs/latex/profiler_scheduler.tex` (build with `pdflatex`).
 

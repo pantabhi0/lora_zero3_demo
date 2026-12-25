@@ -67,8 +67,9 @@ Full tables: [`logs/analysis/a192/summary_a192.md`](logs/analysis/a192/summary_a
 # Part 2: Earlier campaign, two GTX 1650 laptops
 
 The artifact paths in this part refer to that campaign. Those files are no
-longer under `logs/`; they are kept locally in untracked `logs_*_campaign/`
-folders.
+longer under `logs/`. The 1k pair is in `logs_gtx1650_campaign/` (its packet
+capture is kept local only); other `logs_*_campaign/` folders, including the
+long pair, are local and untracked.
 
 **Model:** `Qwen/Qwen2.5-0.5B` base
 **Method:** fp16 LoRA, rank 16, alpha 32, dropout 0.05

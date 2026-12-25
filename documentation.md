@@ -4,7 +4,8 @@ This document explains current source behavior and the completed campaigns.
 The current one is the RTX 4060 + RTX 2050 static split (`a192`): see sections
 2.5 and 11, and `docs/latex/profiler_scheduler.pdf` for the algorithms. The
 material on the four tags below describes the earlier GTX 1650 campaign, whose
-artifacts are now kept locally in untracked `logs_*_campaign/` folders. It supersedes descriptions of the historical `baseline` and
+1k artifacts are now in `logs_gtx1650_campaign/` (packet capture kept local);
+other `logs_*_campaign/` folders are local and untracked. It supersedes descriptions of the historical `baseline` and
 `default` runs. Academic analysis uses only:
 
 ```text
